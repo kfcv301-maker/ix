@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,13 +32,14 @@ type DDNS struct {
 }
 
 type Config struct {
-	SchemaVersion        int    `json:"schemaVersion"`
-	Revision             string `json:"revision"`
-	DDNS                 DDNS   `json:"ddns"`
-	TCPTuningProfile     string `json:"tcpTuningProfile,omitempty"`
-	TCPTuningAutoEnabled bool   `json:"tcpTuningAutoEnabled"`
-	TCPTuningProfileMin  string `json:"tcpTuningProfileMin,omitempty"`
-	TCPTuningProfileMax  string `json:"tcpTuningProfileMax,omitempty"`
+	SchemaVersion               int    `json:"schemaVersion"`
+	Revision                    string `json:"revision"`
+	DDNS                        DDNS   `json:"ddns"`
+	TCPTuningProfile            string `json:"tcpTuningProfile,omitempty"`
+	TCPTuningAutoEnabled        bool   `json:"tcpTuningAutoEnabled"`
+	TCPTuningProfileMin         string `json:"tcpTuningProfileMin,omitempty"`
+	TCPTuningProfileMax         string `json:"tcpTuningProfileMax,omitempty"`
+	ProxyProtocolIngressAddress string `json:"proxyProtocolIngressAddress,omitempty"`
 }
 
 var domainPattern = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -45,6 +48,7 @@ func (c *Config) validate() error {
 	if c.SchemaVersion != 1 {
 		return errors.New("unsupported node runtime configuration schema")
 	}
+	c.ProxyProtocolIngressAddress = strings.TrimSpace(c.ProxyProtocolIngressAddress)
 	if c.DDNS.IntervalSeconds == 0 {
 		c.DDNS.IntervalSeconds = 60
 	}
@@ -114,18 +118,33 @@ func UpdateLocal(path string, mutate func(map[string]any) error) error {
 }
 
 type Manager struct {
-	ctx                    context.Context
-	cancel                 context.CancelFunc
-	path, endpoint, secret string
-	client                 *http.Client
-	mu                     sync.Mutex
-	current                *Config
-	generation             uint64
-	workerCancel           context.CancelFunc
-	workerDone             chan struct{}
-	refreshMu              sync.Mutex
-	retireLegacy           func() error
-	updater                func(context.Context, DDNS) error
+	ctx                      context.Context
+	cancel                   context.CancelFunc
+	path, endpoint, secret   string
+	client                   *http.Client
+	mu                       sync.Mutex
+	current                  *Config
+	generation               uint64
+	workerCancel             context.CancelFunc
+	workerDone               chan struct{}
+	refreshMu                sync.Mutex
+	retireLegacy             func() error
+	updater                  func(context.Context, DDNS) error
+	proxyProtocolIngressIPv4 atomic.Pointer[netip.Addr]
+}
+
+var activeManager atomic.Pointer[Manager]
+var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
+// ProxyProtocolIngressIPv4 reads the authenticated node address without waiting
+// for a configuration refresh or DDNS worker on the connection path.
+func ProxyProtocolIngressIPv4() netip.Addr {
+	if m := activeManager.Load(); m != nil {
+		if ip := m.proxyProtocolIngressIPv4.Load(); ip != nil {
+			return *ip
+		}
+	}
+	return netip.Addr{}
 }
 
 func privateHTTPClient() *http.Client {
@@ -158,6 +177,7 @@ func (m *Manager) Start() {
 			_ = m.Apply(*doc.Runtime)
 		}
 	}
+	activeManager.Store(m)
 	go func() {
 		m.Refresh()
 		ticker := time.NewTicker(time.Minute)
@@ -174,6 +194,7 @@ func (m *Manager) Start() {
 }
 
 func (m *Manager) Stop() {
+	activeManager.CompareAndSwap(m, nil)
 	m.cancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -223,6 +244,7 @@ func (m *Manager) Refresh() {
 			<-m.workerDone
 		}
 		m.workerCancel, m.workerDone, m.current = nil, nil, nil
+		m.proxyProtocolIngressIPv4.Store(nil)
 		m.generation++
 		_ = UpdateLocal(m.path, func(doc map[string]any) error {
 			delete(doc, "runtime")
@@ -308,6 +330,13 @@ func (m *Manager) applyLocked(cfg Config) error {
 		<-m.workerDone
 	}
 	m.current = &cfg
+	ip, _ := netip.ParseAddr(cfg.ProxyProtocolIngressAddress)
+	ip = ip.Unmap()
+	if ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !sharedIPv4.Contains(ip) {
+		m.proxyProtocolIngressIPv4.Store(&ip)
+	} else {
+		m.proxyProtocolIngressIPv4.Store(nil)
+	}
 	m.generation++
 	if cfg.DDNS.Enabled {
 		ctx, cancel := context.WithCancel(m.ctx)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"time"
 
+	"github.com/go-gost/x/runtimeconfig"
 	proxyproto "github.com/pires/go-proxyproto"
 )
 
@@ -23,6 +25,9 @@ func (h *forwardHandler) writeProxyProtocol(ctx context.Context, network string,
 		(src.IP.To4() == nil) != (dst.IP.To4() == nil) {
 		return fmt.Errorf("send PROXY protocol header: ingress TCP addresses are unavailable or incompatible")
 	}
+	if h.md.proxyProtocol == 2 {
+		dst = proxyV2Destination(src, dst, runtimeconfig.ProxyProtocolIngressIPv4())
+	}
 	header := proxyproto.HeaderProxyFromAddrs(byte(h.md.proxyProtocol), src, dst)
 	deadline := time.Now().Add(h.md.readTimeout)
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
@@ -38,4 +43,27 @@ func (h *forwardHandler) writeProxyProtocol(ctx context.Context, network string,
 		return fmt.Errorf("send PROXY protocol header: clear deadline: %w", err)
 	}
 	return nil
+}
+
+var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
+func proxyV2Destination(src, dst *net.TCPAddr, ingressIPv4 netip.Addr) *net.TCPAddr {
+	if !ingressIPv4.Is4() {
+		return dst
+	}
+	localIP, _ := netip.AddrFromSlice(dst.IP)
+	localIP = localIP.Unmap()
+	if !localIP.Is4() || (!localIP.IsPrivate() && !sharedIPv4.Contains(localIP)) {
+		return dst
+	}
+	clientIP, _ := netip.AddrFromSlice(src.IP)
+	clientIP = clientIP.Unmap()
+	if !clientIP.IsGlobalUnicast() || clientIP.IsPrivate() || sharedIPv4.Contains(clientIP) {
+		return dst
+	}
+
+	// For public peers reaching a cloud NAT's private listener, reconstruct the
+	// ingress address only from this node's configured public IPv4. The target
+	// socket may belong to another relay, and its address is unrelated.
+	return &net.TCPAddr{IP: net.IP(ingressIPv4.AsSlice()), Port: dst.Port}
 }

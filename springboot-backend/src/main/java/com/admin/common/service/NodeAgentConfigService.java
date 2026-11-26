@@ -113,6 +113,8 @@ public class NodeAgentConfigService {
     public JSONObject runtimeConfig(Node node) {
         JSONObject result = new JSONObject(new java.util.LinkedHashMap<>());
         result.put("schemaVersion", 1);
+        // Use this node's address, never a shared pool or an assigned tenant domain.
+        result.put("proxyProtocolIngressAddress", StrUtil.trimToEmpty(node.getServerIp()));
         result.put("tcpTuningProfile", profile(node.getTcpTuningProfile(), "balanced"));
         boolean auto = Integer.valueOf(1).equals(node.getTcpTuningAutoEnabled());
         result.put("tcpTuningAutoEnabled", auto);

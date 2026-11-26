@@ -72,6 +72,16 @@ class NodeAgentConfigServiceTest {
         assertEquals("", disabled.getString("recordName"));
         assertFalse(disabled.getBooleanValue("enabled"));
     }
+    @Test void runtimeConfigurationUsesTheNodeAddressForProxyProtocol() {
+        node.setIp("shared-entry.example.com");
+        node.setServerIp("203.0.113.40");
+        var before = service.authenticatedRuntimeConfig("node-Secret");
+        assertEquals("203.0.113.40", before.getString("proxyProtocolIngressAddress"));
+        node.setServerIp("203.0.113.41");
+        var after = service.authenticatedRuntimeConfig("node-Secret");
+        assertEquals("203.0.113.41", after.getString("proxyProtocolIngressAddress"));
+        assertNotEquals(before.getString("revision"), after.getString("revision"));
+    }
     @Test void explicitRevocationDeletedNodeAndDisabledOwnerRejectOldCredentials() {
         String key = NodeAgentConfigService.installKey(node);
         owner.setStatus(0);
