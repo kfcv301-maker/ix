@@ -1344,10 +1344,6 @@ export default function NodePage() {
                   )}
                 </div>
 
-                <Alert color="primary" variant="flat"
-                  description="TLS 和 UDP 限制请在用户管理 → 隧道授权中设置，可为每个用户分别配置。管理员账号不受限制。"
-                  className="mt-3" />
-
                 <Alert
                         color="primary"
                         variant="flat"

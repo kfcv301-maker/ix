@@ -19,10 +19,7 @@ import {
   useDisclosure 
 } from "@heroui/modal";
 import { Chip } from "@heroui/chip";
-import { Select, SelectItem } from "@heroui/select";
 import { RadioGroup, Radio } from "@heroui/radio";
-import { Switch } from "@heroui/switch";
-import { DatePicker } from "@heroui/date-picker";
 import { Spinner } from "@heroui/spinner";
 import { Pagination } from "@heroui/pagination";
 
@@ -34,7 +31,6 @@ import {
   UserTunnelForm, 
   Tunnel, 
   TunnelEntryDomain,
-  SpeedLimit, 
   Pagination as PaginationType 
 } from '@/types';
 import {
@@ -47,45 +43,11 @@ import {
   getUserTunnelList,
   removeUserTunnel,
   updateUserTunnel,
-  getSpeedLimitList,
   getTunnelEntryDomains,
-  resetUserFlow
 } from '@/api';
 import { SearchIcon, EditIcon, DeleteIcon, UserIcon, SettingsIcon } from '@/components/icons';
-import { parseDate } from "@internationalized/date";
 import { ConsoleIcon } from '@/components/console-ui';
-import { UsageMeter } from '@/components/usage-meter';
 import { generateUserPassword } from '@/utils/user-password';
-
-
-// 工具函数
-const formatFlow = (value: number, unit: string = 'bytes'): string => {
-  if (unit === 'gb') {
-    return `${value} GB`;
-  } else {
-    if (value === 0) return '0 B';
-    if (value < 1024) return `${value} B`;
-    if (value < 1024 * 1024) return `${(value / 1024).toFixed(2)} KB`;
-    if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
-    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  }
-};
-
-const formatDate = (timestamp: number): string => {
-  return new Date(timestamp).toLocaleString();
-};
-
-const getExpireStatus = (expTime: number) => {
-  const now = Date.now();
-  if (expTime < now) {
-    return { color: 'danger' as const, text: '已过期' };
-  }
-  const diffDays = Math.ceil((expTime - now) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 7) {
-    return { color: 'warning' as const, text: `${diffDays}天后过期` };
-  }
-  return { color: 'success' as const, text: '正常' };
-};
 
 // 获取用户状态（根据status字段）
 const getUserStatus = (user: User) => {
@@ -95,40 +57,6 @@ const getUserStatus = (user: User) => {
     return { color: 'danger' as const, text: '禁用' };
   }
 };
-
-const calculateUserTotalUsedFlow = (user: User): number => {
-  return (user.inFlow || 0) + (user.outFlow || 0);
-};
-
-const calculateTunnelUsedFlow = (tunnel: UserTunnel): number => {
-  const inFlow = tunnel.inFlow || 0;
-  const outFlow = tunnel.outFlow || 0;
-  
-  // 后端已按计费类型处理流量，前端直接使用入站+出站总和
-  return inFlow + outFlow;
-};
-
-function ProtocolPolicyFields({ tls, udp, admin, onTls, onUdp }: {
-  tls: UserTunnelForm['tlsPolicy']; udp: boolean; admin: boolean;
-  onTls: (value: UserTunnelForm['tlsPolicy']) => void; onUdp: (value: boolean) => void;
-}) {
-  return <div className="rounded-lg border border-divider bg-default-50/60 p-3 space-y-3">
-    <p className="text-sm font-medium">该用户的协议限制</p>
-    <p className="text-xs text-default-500">
-      {admin ? '管理员账号不受 TLS 和 UDP 限制。' : '仅对该用户在本隧道下的转发生效。收紧限制时，该用户的已有连接会重新连接。'}
-    </p>
-    <RadioGroup label="TCP 协议" value={admin ? 'UNRESTRICTED' : tls}
-      onValueChange={value => onTls(value as UserTunnelForm['tlsPolicy'])} isDisabled={admin} orientation="horizontal">
-      <Radio value="UNRESTRICTED">不限制</Radio>
-      <Radio value="TLS_ONLY">只允许 TLS</Radio>
-      <Radio value="TLS_DENY">禁止 TLS</Radio>
-    </RadioGroup>
-    <Switch isSelected={admin || udp} onValueChange={onUdp} isDisabled={admin}>允许 UDP</Switch>
-    {!admin && <p className="text-xs text-default-500">
-      只允许 TLS 可用于 AnyTLS、REALITY 等使用 TLS 握手的连接。禁止 UDP 控制原生 UDP，不阻止 TLS 连接内部承载的 UDP。
-    </p>}
-  </div>;
-}
 
 export default function UserPage() {
   // 状态管理
@@ -149,10 +77,6 @@ export default function UserPage() {
     user: '',
     pwd: '',
     status: 1,
-    flow: 100,
-    num: 10,
-    expTime: null,
-    flowResetTime: 0
   });
   const [userFormLoading, setUserFormLoading] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -188,26 +112,13 @@ export default function UserPage() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userTunnels, setUserTunnels] = useState<UserTunnel[]>([]);
   const [tunnelListLoading, setTunnelListLoading] = useState(false);  
-  
+
   // 分配新隧道权限相关状态
   const [tunnelForm, setTunnelForm] = useState<UserTunnelForm>({
-    tlsPolicy: 'UNRESTRICTED',
-    allowUdp: true,
     tunnelId: null,
-    flow: 100,
-    num: 10,
-    expTime: null,
-    flowResetTime: 0,
-    speedId: null,
     entryAddressMode: 'NONE',
     entryDomainId: null
   });
-  useEffect(() => {
-    if (!isTunnelModalOpen || !currentUser || !userTunnels.some(grant => grant.protocolSyncPending)) return;
-    const timer = window.setTimeout(() => { loadUserTunnels(currentUser.id); }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [isTunnelModalOpen, currentUser?.id, userTunnels]);
-
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignEntryDomains, setAssignEntryDomains] = useState<TunnelEntryDomain[]>([]);
   const [assignEntryDomainsLoading, setAssignEntryDomainsLoading] = useState(false);
@@ -222,32 +133,21 @@ export default function UserPage() {
   // 删除确认相关状态
   const { isOpen: isDeleteModalOpen, onOpen: onDeleteModalOpen, onClose: onDeleteModalClose } = useDisclosure();
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // 删除隧道权限确认相关状态
   const { isOpen: isDeleteTunnelModalOpen, onOpen: onDeleteTunnelModalOpen, onClose: onDeleteTunnelModalClose } = useDisclosure();
   const [tunnelToDelete, setTunnelToDelete] = useState<UserTunnel | null>(null);
 
-  // 重置流量确认相关状态
-  const { isOpen: isResetFlowModalOpen, onOpen: onResetFlowModalOpen, onClose: onResetFlowModalClose } = useDisclosure();
-  const [userToReset, setUserToReset] = useState<User | null>(null);
-  const [resetFlowLoading, setResetFlowLoading] = useState(false);
-
-  // 重置隧道流量确认相关状态
-  const { isOpen: isResetTunnelFlowModalOpen, onOpen: onResetTunnelFlowModalOpen, onClose: onResetTunnelFlowModalClose } = useDisclosure();
-  const [tunnelToReset, setTunnelToReset] = useState<UserTunnel | null>(null);
-  const [resetTunnelFlowLoading, setResetTunnelFlowLoading] = useState(false);
-
   // 其他数据
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
-  const [speedLimits, setSpeedLimits] = useState<SpeedLimit[]>([]);
 
   // 生命周期
   useEffect(() => {
     loadTunnels();
-    loadSpeedLimits();
   }, []);
 
-  // Debounce only the user-list request.  Tunnels and speed rules are static
+  // Debounce only the user-list request. Tunnels are static
   // page data and should not reload for every typed character.
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -271,7 +171,7 @@ export default function UserPage() {
         size: pagination.size,
         keyword: searchKeyword
       });
-      
+
       if (response.code === 0) {
         const data = response.data || {};
         // Accept the old array response during a rolling backend upgrade, but
@@ -302,17 +202,6 @@ export default function UserPage() {
       }
     } catch (error) {
       console.error('获取隧道列表失败:', error);
-    }
-  };
-
-  const loadSpeedLimits = async () => {
-    try {
-      const response = await getSpeedLimitList();
-      if (response.code === 0) {
-        setSpeedLimits(response.data || []);
-      }
-    } catch (error) {
-      console.error('获取限速规则列表失败:', error);
     }
   };
 
@@ -381,10 +270,6 @@ export default function UserPage() {
       user: '',
       pwd: newPassword(),
       status: 1,
-      flow: 100,
-      num: 10,
-      expTime: null,
-      flowResetTime: 0
     });
     onUserModalOpen();
   };
@@ -398,10 +283,6 @@ export default function UserPage() {
       user: user.user,
       pwd: '',
       status: user.status,
-      flow: user.flow,
-      num: user.num,
-      expTime: user.expTime ? new Date(user.expTime) : null,
-      flowResetTime: user.flowResetTime ?? 0
     });
     onUserModalOpen();
   };
@@ -412,13 +293,18 @@ export default function UserPage() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!userToDelete) return;
+    if (!userToDelete || deletingUser) return;
+    setDeletingUser(true);
 
     try {
       const response = await deleteUser(userToDelete.id);
       if (response.code === 0) {
-        toast.success('删除成功');
-        loadUsers();
+        toast.success(response.msg || '账号及所属转发已删除');
+        if (users.length === 1 && pagination.current > 1) {
+          setPagination(previous => ({ ...previous, current: previous.current - 1 }));
+        } else {
+          loadUsers();
+        }
         onDeleteModalClose();
         setUserToDelete(null);
       } else {
@@ -426,28 +312,27 @@ export default function UserPage() {
       }
     } catch (error) {
       toast.error('删除失败');
+    } finally {
+      setDeletingUser(false);
     }
   };
 
   const handleSubmitUser = async () => {
-    if (!userForm.user || (!userForm.pwd && !isEdit) || !userForm.expTime) {
+    if (!userForm.user.trim() || (!userForm.pwd && !isEdit)) {
       toast.error('请填写完整信息');
       return;
     }
 
     setUserFormLoading(true);
     try {
-      const submitData: any = {
-        ...userForm,
-        expTime: userForm.expTime.getTime()
-      };
+      const submitData = { ...userForm, user: userForm.user.trim() };
 
       if (isEdit && !submitData.pwd) {
         delete submitData.pwd;
       }
 
       const response = isEdit ? await updateUser(submitData) : await createUser(submitData);
-      
+
       if (response.code === 0) {
         toast.success(isEdit ? '更新成功' : '创建成功');
         closeUserModal();
@@ -466,14 +351,7 @@ export default function UserPage() {
   const handleManageTunnels = (user: User) => {
     setCurrentUser(user);
     setTunnelForm({
-      tlsPolicy: 'UNRESTRICTED',
-      allowUdp: true,
       tunnelId: null,
-      flow: 100,
-      num: 10,
-      expTime: null,
-      flowResetTime: 0,
-      speedId: null,
       entryAddressMode: 'NONE',
       entryDomainId: null
     });
@@ -483,7 +361,7 @@ export default function UserPage() {
   };
 
   const handleAssignTunnel = async () => {
-    if (!tunnelForm.tunnelId || !tunnelForm.expTime || !currentUser) {
+    if (!tunnelForm.tunnelId || !currentUser) {
       toast.error('请填写完整信息');
       return;
     }
@@ -492,29 +370,15 @@ export default function UserPage() {
     try {
       const response = await assignUserTunnel({
         userId: currentUser.id,
-        tlsPolicy: tunnelForm.tlsPolicy,
-        allowUdp: tunnelForm.allowUdp,
         tunnelId: tunnelForm.tunnelId,
-        flow: tunnelForm.flow,
-        num: tunnelForm.num,
-        expTime: tunnelForm.expTime.getTime(),
-        flowResetTime: tunnelForm.flowResetTime,
-        speedId: tunnelForm.speedId,
         entryAddressMode: tunnelForm.entryAddressMode,
         entryDomainId: tunnelForm.entryDomainId
       });
 
       if (response.code === 0) {
-        toast.success('分配成功，协议限制等待节点确认');
+        toast.success('分配成功');
         setTunnelForm({
-          tlsPolicy: 'UNRESTRICTED',
-          allowUdp: true,
           tunnelId: null,
-          flow: 100,
-          num: 10,
-          expTime: null,
-          flowResetTime: 0,
-          speedId: null,
           entryAddressMode: 'NONE',
           entryDomainId: null
         });
@@ -533,9 +397,6 @@ export default function UserPage() {
   const handleEditTunnel = (userTunnel: UserTunnel) => {
     setEditTunnelForm({
       ...userTunnel,
-      tlsPolicy: userTunnel.tlsPolicy || 'UNRESTRICTED',
-      allowUdp: userTunnel.allowUdp !== false,
-      expTime: userTunnel.expTime,
       entryAddressMode: userTunnel.entryAddressMode || 'NONE',
       entryDomainId: userTunnel.entryDomainId ?? null
     });
@@ -551,20 +412,13 @@ export default function UserPage() {
     try {
       const response = await updateUserTunnel({
         id: editTunnelForm.id,
-        tlsPolicy: editTunnelForm.tlsPolicy || 'UNRESTRICTED',
-        allowUdp: editTunnelForm.allowUdp !== false,
-        flow: editTunnelForm.flow,
-        num: editTunnelForm.num,
-        expTime: editTunnelForm.expTime,
-        flowResetTime: editTunnelForm.flowResetTime,
-        speedId: editTunnelForm.speedId,
         status: editTunnelForm.status,
         entryAddressMode: editTunnelForm.entryAddressMode || 'NONE',
         entryDomainId: editTunnelForm.entryDomainId ?? null
       });
 
       if (response.code === 0) {
-        toast.success('已保存；协议限制以节点同步状态为准');
+        toast.success('权限已更新');
         onEditTunnelModalClose();
         if (currentUser) {
           loadUserTunnels(currentUser.id);
@@ -604,81 +458,9 @@ export default function UserPage() {
     }
   };
 
-  // 重置流量相关函数
-  const handleResetFlow = (user: User) => {
-    setUserToReset(user);
-    onResetFlowModalOpen();
-  };
-
-  const handleConfirmResetFlow = async () => {
-    if (!userToReset) return;
-
-    setResetFlowLoading(true);
-    try {
-      const response = await resetUserFlow({ 
-        id: userToReset.id, 
-        type: 1 // 1表示重置用户流量
-      });
-      
-      if (response.code === 0) {
-        toast.success('流量重置成功');
-        onResetFlowModalClose();
-        setUserToReset(null);
-        loadUsers(); // 重新加载用户列表
-      } else {
-        toast.error(response.msg || '重置失败');
-      }
-    } catch (error) {
-      toast.error('重置失败');
-    } finally {
-      setResetFlowLoading(false);
-    }
-  };
-
-  // 隧道流量重置相关函数
-  const handleResetTunnelFlow = (userTunnel: UserTunnel) => {
-    setTunnelToReset(userTunnel);
-    onResetTunnelFlowModalOpen();
-  };
-
-  const handleConfirmResetTunnelFlow = async () => {
-    if (!tunnelToReset) return;
-
-    setResetTunnelFlowLoading(true);
-    try {
-      const response = await resetUserFlow({ 
-        id: tunnelToReset.id, 
-        type: 2 // 2表示重置隧道流量
-      });
-      
-      if (response.code === 0) {
-        toast.success('隧道流量重置成功');
-        onResetTunnelFlowModalClose();
-        setTunnelToReset(null);
-        if (currentUser) {
-          loadUserTunnels(currentUser.id); // 重新加载隧道权限列表
-        }
-      } else {
-        toast.error(response.msg || '重置失败');
-      }
-    } catch (error) {
-      toast.error('重置失败');
-    } finally {
-      setResetTunnelFlowLoading(false);
-    }
-  };
-
   // 过滤数据
   const availableTunnels = tunnels.filter(
     tunnel => !userTunnels.some(ut => ut.tunnelId === tunnel.id)
-  );
-
-  const availableSpeedLimits = speedLimits.filter(
-    speedLimit => speedLimit.tunnelId === tunnelForm.tunnelId
-  );
-
-  const editAvailableSpeedLimits = speedLimits.filter(
-    speedLimit => speedLimit.tunnelId === editTunnelForm?.tunnelId
   );
 
   const getEntryAddressLabel = (userTunnel: UserTunnel) => {
@@ -692,12 +474,12 @@ export default function UserPage() {
   };
 
   return (
-    
+
       <div className="px-3 lg:px-6 py-8">
       {/* 页面头部 */}
       <div className="flex flex-col gap-4 mb-6">
-        <div className="console-page-heading"><div><h1>用户管理</h1><p>管理账号、流量配额和隧道使用权限。</p></div></div>
-        
+        <div className="console-page-heading"><div><h1>用户管理</h1><p>管理账号并分配可用隧道。</p></div></div>
+
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
           <div className="flex items-center gap-3 flex-1 max-w-md">
             <Input
@@ -724,12 +506,12 @@ export default function UserPage() {
               <SearchIcon className="w-4 h-4" />
             </Button>
           </div>
-          
+
           <Button
               variant="flat"
               color="primary"
               onPress={handleAdd}
-             
+
             >
               新增
             </Button>
@@ -762,10 +544,7 @@ export default function UserPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
           {users.map((user) => {
             const userStatus = getUserStatus(user);
-            const expStatus = user.expTime ? getExpireStatus(user.expTime) : null;
-            const usedFlow = calculateUserTotalUsedFlow(user);
-            const flowPercent = user.flow > 0 ? (usedFlow / (user.flow * 1024 * 1024 * 1024)) * 100 : 0;
-            
+
             return (
               <Card 
                 key={user.id} 
@@ -793,55 +572,9 @@ export default function UserPage() {
                 </CardHeader>
 
                 <CardBody className="pt-0 pb-3">
-                  <div className="space-y-2">
-                    {/* 流量信息 */}
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">流量限制</span>
-                        <span className="font-medium text-xs">{formatFlow(user.flow, 'gb')}</span>
-                      </div>
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">已使用</span>
-                        <span className="font-medium text-xs text-danger">{formatFlow(usedFlow)}</span>
-                      </div>
-                      <UsageMeter percentage={flowPercent} unlimited={user.flow === 99999} size="sm"/>
-                    </div>
 
-                    {/* 其他信息 */}
-                    <div className="space-y-1.5 pt-2 border-t border-divider">
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">转发数量</span>
-                        <span className="font-medium text-xs">{user.num}</span>
-                      </div>
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">重置日期</span>
-                        <span className="text-xs">{user.flowResetTime === 0 ? '不重置' : `每月${user.flowResetTime}号`}</span>
-                      </div>
-                      {user.expTime && (
-                        <div className="flex justify-between text-sm">
-                          <span className="text-default-600">过期时间</span>
-                          <div className="text-right">
-                            {expStatus && expStatus.color === 'success' ? (
-                              <div className="text-xs">{formatDate(user.expTime)}</div>
-                            ) : (
-                              <Chip 
-                                color={expStatus?.color || 'default'} 
-                                variant="flat" 
-                                size="sm"
-                                className="text-xs"
-                              >
-                                {expStatus?.text || '未知状态'}
-                              </Chip>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  
-                  <div className="space-y-1.5 mt-3">
-                    {/* 第一行：编辑和重置 */}
-                    <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 pt-2">
+
                       <Button
                         size="sm"
                         variant="flat"
@@ -852,24 +585,7 @@ export default function UserPage() {
                       >
                         编辑
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="flat"
-                        color="warning"
-                        onPress={() => handleResetFlow(user)}
-                        className="flex-1 min-h-8"
-                        startContent={
-                          <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                          </svg>
-                        }
-                      >
-                        重置
-                      </Button>
-                    </div>
-                    
-                    {/* 第二行：权限和删除 */}
-                    <div className="flex gap-1.5">
+
                       <Button
                         size="sm"
                         variant="flat"
@@ -891,7 +607,7 @@ export default function UserPage() {
                         删除
                       </Button>
                     </div>
-                  </div>
+
                 </CardBody>
               </Card>
             );
@@ -910,7 +626,6 @@ export default function UserPage() {
           />
         </div>
       )}
-
 
       {/* 用户表单模态框 */}
       <Modal
@@ -950,66 +665,9 @@ export default function UserPage() {
                 </div>
                 <p className="user-password-hint">{isEdit ? '留空则保留原密码' : '自动生成 20 位密码，含大小写字母、数字和符号，可手动修改。'}</p>
               </div>
-              <Input
-                label="流量限制(GB)"
-                type="number"
-                value={userForm.flow.toString()}
-                onChange={(e) => {
-                  const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                  setUserForm(prev => ({ ...prev, flow: value }));
-                }}
-                min="1"
-                max="99999"
-                isRequired
-              />
-              <Input
-                label="转发数量"
-                type="number"
-                value={userForm.num.toString()}
-                onChange={(e) => {
-                  const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                  setUserForm(prev => ({ ...prev, num: value }));
-                }}
-                min="1"
-                max="99999"
-                isRequired
-              />
-              <Select
-                label="流量重置日期"
-                selectedKeys={[userForm.flowResetTime.toString()]}
-                onSelectionChange={(keys) => {
-                  const value = Array.from(keys)[0] as string;
-                  setUserForm(prev => ({ ...prev, flowResetTime: Number(value) }));
-                }}
-              >
-                <>
-                  <SelectItem key="0" textValue="不重置">
-                    不重置
-                  </SelectItem>
-                {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                  <SelectItem key={day.toString()} textValue={`每月${day}号（0点重置）`}>
-                    每月{day}号（0点重置）
-                  </SelectItem>
-                ))}
-                </>
-              </Select>
-              <DatePicker
-                label="过期时间"
-                value={userForm.expTime ? parseDate(userForm.expTime.toISOString().split('T')[0]) as any : null}
-                onChange={(date) => {
-                  if (date) {
-                    const jsDate = new Date(date.year, date.month - 1, date.day, 23, 59, 59);
-                    setUserForm(prev => ({ ...prev, expTime: jsDate }));
-                  } else {
-                    setUserForm(prev => ({ ...prev, expTime: null }));
-                  }
-                }}
-                isRequired
-                showMonthAndYearPickers
-                className="cursor-pointer"
-              />
+
             </div>
-            
+
             <RadioGroup
               label="状态"
               value={userForm.status.toString()}
@@ -1059,116 +717,23 @@ export default function UserPage() {
               <div>
                 <h3 className="text-lg font-semibold mb-4">分配新权限</h3>
                 <div className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Select
-                      label="选择隧道"
-                      selectedKeys={tunnelForm.tunnelId ? [tunnelForm.tunnelId.toString()] : []}
-                      onSelectionChange={(keys) => {
-                        const value = Array.from(keys)[0] as string;
-                        const tunnelId = Number(value) || null;
-                        setTunnelForm(prev => ({
-                          ...prev,
-                          tunnelId,
-                          speedId: null,
-                          entryAddressMode: 'NONE',
-                          entryDomainId: null
-                        }));
-                        setAssignEntryDomains([]);
-                        if (tunnelId) {
-                          loadAssignEntryDomains(tunnelId);
-                        }
-                      }}
-                    >
-                      {availableTunnels.map(tunnel => (
-                        <SelectItem key={tunnel.id.toString()} textValue={tunnel.name}>
-                          {tunnel.name}
-                        </SelectItem>
-                      ))}
-                    </Select>
-                    
-                    <Select
-                      label="限速规则"
-                      selectedKeys={tunnelForm.speedId ? [tunnelForm.speedId.toString()] : ["null"]}
-                      onSelectionChange={(keys) => {
-                        const value = Array.from(keys)[0] as string;
-                        setTunnelForm(prev => ({ ...prev, speedId: value === "null" ? null : Number(value) }));
-                      }}
-                      isDisabled={!tunnelForm.tunnelId}
-                    >
-                      {[
-                        <SelectItem key="null" textValue="不限速">不限速</SelectItem>,
-                        ...availableSpeedLimits.map(speedLimit => (
-                          <SelectItem key={speedLimit.id.toString()} textValue={speedLimit.name}>
-                            {speedLimit.name}
-                          </SelectItem>
-                        ))
-                      ]}
-                    </Select>
-                    
-                    <Input
-                      label="流量限制(GB)"
-                      type="number"
-                      value={tunnelForm.flow.toString()}
-                      onChange={(e) => {
-                        const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                        setTunnelForm(prev => ({ ...prev, flow: value }));
-                      }}
-                      min="1"
-                      max="99999"
-                    />
-                    
-                    <Input
-                      label="转发数量"
-                      type="number"
-                      value={tunnelForm.num.toString()}
-                      onChange={(e) => {
-                        const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                        setTunnelForm(prev => ({ ...prev, num: value }));
-                      }}
-                      min="1"
-                      max="99999"
-                    />
-                    
-                    <Select
-                      label="流量重置日期"
-                      selectedKeys={[tunnelForm.flowResetTime.toString()]}
-                      onSelectionChange={(keys) => {
-                        const value = Array.from(keys)[0] as string;
-                        setTunnelForm(prev => ({ ...prev, flowResetTime: Number(value) }));
-                      }}
-                    >
-                      <>
-                        <SelectItem key="0" textValue="不重置">
-                          不重置
-                        </SelectItem>
-                      {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                        <SelectItem key={day.toString()} textValue={`每月${day}号（0点重置）`}>
-                          每月{day}号（0点重置）
-                        </SelectItem>
-                      ))}
-                      </>
-                    </Select>
-                    
-                    <DatePicker
-                      label="到期时间"
-                      value={tunnelForm.expTime ? parseDate(tunnelForm.expTime.toISOString().split('T')[0]) as any : null}
-                      onChange={(date) => {
-                        if (date) {
-                          const jsDate = new Date(date.year, date.month - 1, date.day, 23, 59, 59);
-                          setTunnelForm(prev => ({ ...prev, expTime: jsDate }));
-                        } else {
-                          setTunnelForm(prev => ({ ...prev, expTime: null }));
-                        }
-                      }}
-                      showMonthAndYearPickers
-                      className="cursor-pointer"
-                    />
-                  </div>
 
-                  <ProtocolPolicyFields tls={tunnelForm.tlsPolicy} udp={tunnelForm.allowUdp}
-                    admin={currentUser?.roleId === 0}
-                    onTls={tlsPolicy => setTunnelForm(prev => ({ ...prev, tlsPolicy }))}
-                    onUdp={allowUdp => setTunnelForm(prev => ({ ...prev, allowUdp }))} />
+                  <label className="grid gap-1.5 text-sm">
+                    <span>选择隧道</span>
+                    <select className="min-h-10 w-full rounded-lg border border-divider bg-background px-3 text-sm text-foreground"
+                      value={tunnelForm.tunnelId ?? ''} onChange={event => {
+                        const tunnelId = Number(event.target.value) || null;
+                        setTunnelForm({ tunnelId, entryAddressMode: 'NONE', entryDomainId: null });
+                        setAssignEntryDomains([]);
+                        if (tunnelId) loadAssignEntryDomains(tunnelId);
+                      }}>
+                      <option value="">{availableTunnels.length ? '请选择' : '暂无可分配隧道'}</option>
+                      {availableTunnels.map(tunnel => (
+                        <option key={tunnel.id} value={tunnel.id}>{tunnel.name}</option>
+                      ))}
+                    </select>
+                  </label>
+
                   <div className="rounded-lg border border-divider bg-default-50/60 p-3 space-y-3">
                     <div>
                       <p className="text-sm font-medium">用户可见入口地址</p>
@@ -1195,22 +760,22 @@ export default function UserPage() {
                       <Radio value="CUSTOM" isDisabled={assignEntryDomains.length === 0}>指定解析域名</Radio>
                     </RadioGroup>
                     {tunnelForm.entryAddressMode === 'CUSTOM' && (
-                      <Select
-                        label="为该用户指定解析域名"
-                        placeholder={assignEntryDomainsLoading ? '正在加载域名…' : '请选择解析域名'}
-                        selectedKeys={tunnelForm.entryDomainId ? [tunnelForm.entryDomainId.toString()] : []}
-                        onSelectionChange={(keys) => {
-                          const value = Array.from(keys)[0] as string;
-                          setTunnelForm(prev => ({ ...prev, entryDomainId: Number(value) || null }));
-                        }}
-                        isDisabled={assignEntryDomainsLoading || assignEntryDomains.length === 0}
-                      >
-                        {assignEntryDomains.map(domain => (
-                          <SelectItem key={domain.id.toString()} textValue={domain.domain}>
-                            {domain.domain}{domain.defaultDomain ? '（默认）' : ''}
-                          </SelectItem>
-                        ))}
-                      </Select>
+                      <label className="grid gap-1.5 text-sm">
+                        <span>为该用户指定解析域名</span>
+                        <select className="min-h-10 w-full rounded-lg border border-divider bg-background px-3 text-sm text-foreground"
+                          value={tunnelForm.entryDomainId ?? ''} disabled={assignEntryDomainsLoading || assignEntryDomains.length === 0}
+                          onChange={event => {
+                            const entryDomainId = Number(event.target.value) || null;
+                            setTunnelForm(prev => ({ ...prev, entryDomainId }));
+                          }}>
+                          <option value="">请选择解析域名</option>
+                          {assignEntryDomains.map(domain => (
+                            <option key={domain.id} value={domain.id}>
+                              {domain.domain}{domain.defaultDomain ? '（默认）' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     )}
                     {tunnelForm.tunnelId && !assignEntryDomainsLoading && assignEntryDomains.length === 0 && (
                       <p className="text-xs text-warning">该隧道还没有解析域名；目前只能给用户显示原始入口。</p>
@@ -1240,12 +805,9 @@ export default function UserPage() {
                   <TableHeader>
                     <TableColumn>隧道名称</TableColumn>
                     <TableColumn>用户入口</TableColumn>
-                    <TableColumn>流量统计</TableColumn>
-                    <TableColumn>转发数量</TableColumn>
+
                     <TableColumn>状态</TableColumn>
-                    <TableColumn>限速规则</TableColumn>
-                    <TableColumn>重置时间</TableColumn>
-                    <TableColumn>到期时间</TableColumn>
+
                     <TableColumn>操作</TableColumn>
                   </TableHeader>
                   <TableBody
@@ -1265,27 +827,7 @@ export default function UserPage() {
                           >
                             {getEntryAddressLabel(userTunnel)}
                           </Chip>
-                          <div className="text-xs text-default-500 mt-1">
-                            {currentUser?.roleId === 0 ? '管理员不限制' : `${userTunnel.tlsPolicy === 'TLS_ONLY' ? '只允许 TLS' : userTunnel.tlsPolicy === 'TLS_DENY' ? '禁止 TLS' : 'TLS 不限制'} · UDP ${userTunnel.allowUdp === false ? '禁止' : '允许'}`}
-                          </div>
-                          {userTunnel.protocolSyncPending && <div className="text-xs text-warning mt-1"
-                            title={userTunnel.protocolSyncError || '等待节点确认'}>协议限制待同步{userTunnel.protocolSyncError ? `：${userTunnel.protocolSyncError}` : ''}</div>}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <div className="flex justify-between text-small">
-                              <span className="text-gray-600">限制:</span>
-                              <span className="font-medium">{formatFlow(userTunnel.flow, 'gb')}</span>
-                            </div>
-                            <div className="flex justify-between text-small">
-                              <span className="text-gray-600">已用:</span>
-                              <span className="font-medium text-danger">
-                                {formatFlow(calculateTunnelUsedFlow(userTunnel))}
-                              </span>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell>{userTunnel.num}</TableCell>
                         <TableCell>
                           <Chip
                             color={userTunnel.status === 1 ? 'success' : 'danger'}
@@ -1295,17 +837,7 @@ export default function UserPage() {
                             {userTunnel.status === 1 ? '正常' : '禁用'}
                           </Chip>
                         </TableCell>
-                        <TableCell>
-                          <Chip
-                            color={userTunnel.speedLimitName ? 'warning' : 'success'}
-                            size="sm"
-                            variant="flat"
-                          >
-                            {userTunnel.speedLimitName || '不限速'}
-                          </Chip>
-                        </TableCell>
-                        <TableCell>{userTunnel.flowResetTime === 0 ? '不重置' : `每月${userTunnel.flowResetTime}号`}</TableCell>
-                        <TableCell>{formatDate(userTunnel.expTime)}</TableCell>
+
                         <TableCell>
                           <div className="flex items-center gap-2">
                             <Button
@@ -1317,18 +849,7 @@ export default function UserPage() {
                             >
                               <EditIcon className="w-4 h-4" />
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="flat"
-                              color="warning"
-                              isIconOnly
-                              onClick={() => handleResetTunnelFlow(userTunnel)}
-                              title="重置流量"
-                            >
-                              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                              </svg>
-                            </Button>
+
                             <Button
                               size="sm"
                               variant="flat"
@@ -1372,90 +893,7 @@ export default function UserPage() {
           <ModalBody>
             {editTunnelForm && (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <Input
-                    label="流量限制(GB)"
-                    type="number"
-                    value={editTunnelForm.flow.toString()}
-                    onChange={(e) => {
-                      const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                      setEditTunnelForm(prev => prev ? { ...prev, flow: value } : null);
-                    }}
-                    min="1"
-                    max="99999"
-                  />
-                  
-                  <Input
-                    label="转发数量"
-                    type="number"
-                    value={editTunnelForm.num.toString()}
-                    onChange={(e) => {
-                      const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                      setEditTunnelForm(prev => prev ? { ...prev, num: value } : null);
-                    }}
-                    min="1"
-                    max="99999"
-                  />
-                  
-                  <Select
-                    label="限速规则"
-                    selectedKeys={editTunnelForm.speedId ? [editTunnelForm.speedId.toString()] : ['null']}
-                    onSelectionChange={(keys) => {
-                      const value = Array.from(keys)[0] as string;
-                      setEditTunnelForm(prev => prev ? { ...prev, speedId: value === 'null' ? null : Number(value) } : null);
-                    }}
-                  >
-                    {[
-                      <SelectItem key="null" textValue="不限速">不限速</SelectItem>,
-                      ...editAvailableSpeedLimits.map(speedLimit => (
-                        <SelectItem key={speedLimit.id.toString()} textValue={speedLimit.name}>
-                          {speedLimit.name}
-                        </SelectItem>
-                      ))
-                    ]}
-                  </Select>
-                  
-                  <Select
-                    label="流量重置日期"
-                    selectedKeys={[editTunnelForm.flowResetTime.toString()]}
-                    onSelectionChange={(keys) => {
-                      const value = Array.from(keys)[0] as string;
-                      setEditTunnelForm(prev => prev ? { ...prev, flowResetTime: Number(value) } : null);
-                    }}
-                  >
-                    <>
-                      <SelectItem key="0" textValue="不重置">
-                        不重置
-                      </SelectItem>
-                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                      <SelectItem key={day.toString()} textValue={`每月${day}号（0点重置）`}>
-                        每月{day}号（0点重置）
-                      </SelectItem>
-                    ))}
-                    </>
-                  </Select>
-                  
-                  <DatePicker
-                    label="到期时间"
-                    value={editTunnelForm.expTime ? parseDate(new Date(editTunnelForm.expTime).toISOString().split('T')[0]) as any : null}
-                    onChange={(date) => {
-                      if (date) {
-                        const jsDate = new Date(date.year, date.month - 1, date.day, 23, 59, 59);
-                        setEditTunnelForm(prev => prev ? { ...prev, expTime: jsDate.getTime() } : null);
-                      } else {
-                        setEditTunnelForm(prev => prev ? { ...prev, expTime: Date.now() } : null);
-                      }
-                    }}
-                    showMonthAndYearPickers
-                    className="cursor-pointer"
-                    isRequired
-                  />
-                </div>
 
-                <ProtocolPolicyFields tls={editTunnelForm.tlsPolicy || 'UNRESTRICTED'} udp={editTunnelForm.allowUdp !== false}
-                  admin={currentUser?.roleId === 0}
-                  onTls={tlsPolicy => setEditTunnelForm(prev => prev ? ({ ...prev, tlsPolicy }) : null)}
-                  onUdp={allowUdp => setEditTunnelForm(prev => prev ? ({ ...prev, allowUdp }) : null)} />
                 <div className="rounded-lg border border-divider bg-default-50/60 p-3 space-y-3 mt-4">
                   <div>
                     <p className="text-sm font-medium">用户可见入口地址</p>
@@ -1482,28 +920,28 @@ export default function UserPage() {
                     <Radio value="CUSTOM" isDisabled={editEntryDomains.length === 0}>指定解析域名</Radio>
                   </RadioGroup>
                   {(editTunnelForm.entryAddressMode || 'NONE') === 'CUSTOM' && (
-                    <Select
-                      label="为该用户指定解析域名"
-                      placeholder={editEntryDomainsLoading ? '正在加载域名…' : '请选择解析域名'}
-                      selectedKeys={editTunnelForm.entryDomainId ? [editTunnelForm.entryDomainId.toString()] : []}
-                      onSelectionChange={(keys) => {
-                        const value = Array.from(keys)[0] as string;
-                        setEditTunnelForm(prev => prev ? { ...prev, entryDomainId: Number(value) || null } : null);
-                      }}
-                      isDisabled={editEntryDomainsLoading || editEntryDomains.length === 0}
-                    >
-                      {editEntryDomains.map(domain => (
-                        <SelectItem key={domain.id.toString()} textValue={domain.domain}>
-                          {domain.domain}{domain.defaultDomain ? '（默认）' : ''}
-                        </SelectItem>
-                      ))}
-                    </Select>
+                    <label className="grid gap-1.5 text-sm">
+                      <span>为该用户指定解析域名</span>
+                      <select className="min-h-10 w-full rounded-lg border border-divider bg-background px-3 text-sm text-foreground"
+                        value={editTunnelForm.entryDomainId ?? ''} disabled={editEntryDomainsLoading || editEntryDomains.length === 0}
+                        onChange={event => {
+                          const entryDomainId = Number(event.target.value) || null;
+                          setEditTunnelForm(prev => prev ? { ...prev, entryDomainId } : null);
+                        }}>
+                        <option value="">请选择解析域名</option>
+                        {editEntryDomains.map(domain => (
+                          <option key={domain.id} value={domain.id}>
+                            {domain.domain}{domain.defaultDomain ? '（默认）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                   {!editEntryDomainsLoading && editEntryDomains.length === 0 && (
                     <p className="text-xs text-warning">该隧道没有解析域名；可保留或改为原始入口。</p>
                   )}
                 </div>
-                
+
                 <RadioGroup
                   label="状态"
                   value={editTunnelForm.status.toString()}
@@ -1554,7 +992,7 @@ export default function UserPage() {
                   确定要删除用户 <span className="font-semibold text-danger">"{userToDelete?.user}"</span> 吗？
                 </p>
                 <p className="text-small text-default-500 mt-1">
-                  此操作不可撤销，用户的所有数据将被永久删除。
+                  账号、隧道授权和所属转发将一并删除，节点配置会自动清理。此操作不可撤销。
                 </p>
               </div>
             </div>
@@ -1569,6 +1007,7 @@ export default function UserPage() {
             <Button 
               color="danger" 
               onPress={handleConfirmDelete}
+              isLoading={deletingUser}
             >
               确认删除
             </Button>
@@ -1621,144 +1060,7 @@ export default function UserPage() {
         </ModalContent>
       </Modal>
 
-      {/* 重置流量确认对话框 */}
-      <Modal
-        isOpen={isResetFlowModalOpen}
-        onClose={onResetFlowModalClose}
-        size="2xl"
-      scrollBehavior="outside"
-      backdrop="blur"
-      placement="center"
-      >
-        <ModalContent>
-          <ModalHeader className="flex flex-col gap-1">
-            确认重置流量
-          </ModalHeader>
-          <ModalBody>
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-warning-100 rounded-full flex items-center justify-center">
-                <svg className="w-6 h-6 text-warning" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="flex-1">
-                <p className="text-foreground">
-                  确定要重置用户 <span className="font-semibold text-warning">"{userToReset?.user}"</span> 的流量吗？
-                </p>
-                <p className="text-small text-default-500 mt-1">
-                  该操作只会重置账号流量不会重置隧道权限流量，重置后该用户的上下行流量将归零，此操作不可撤销。
-                </p>
-                <div className="mt-2 p-2 bg-warning-50 dark:bg-warning-100/10 rounded text-xs">
-                  <div className="text-warning-700 dark:text-warning-300">
-                    当前流量使用情况：
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    <div className="flex justify-between">
-                      <span>上行流量：</span>
-                      <span className="font-mono">{userToReset ? formatFlow(userToReset.outFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>下行流量：</span>
-                      <span className="font-mono">{userToReset ? formatFlow(userToReset.inFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between font-medium">
-                      <span>总计：</span>
-                      <span className="font-mono text-warning-700 dark:text-warning-300">
-                        {userToReset ? formatFlow(calculateUserTotalUsedFlow(userToReset)) : '-'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <Button 
-              variant="light" 
-              onPress={onResetFlowModalClose}
-            >
-              取消
-            </Button>
-            <Button 
-              color="warning" 
-              onPress={handleConfirmResetFlow}
-              isLoading={resetFlowLoading}
-            >
-              确认重置
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
-
-      {/* 重置隧道流量确认对话框 */}
-      <Modal
-        isOpen={isResetTunnelFlowModalOpen}
-        onClose={onResetTunnelFlowModalClose}
-        size="2xl"
-      scrollBehavior="outside"
-      backdrop="blur"
-      placement="center"
-      >
-        <ModalContent>
-          <ModalHeader className="flex flex-col gap-1">
-            确认重置隧道流量
-          </ModalHeader>
-          <ModalBody>
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-warning-100 rounded-full flex items-center justify-center">
-                <svg className="w-6 h-6 text-warning" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="flex-1">
-                <p className="text-foreground">
-                  确定要重置用户 <span className="font-semibold">{currentUser?.user}</span> 对隧道 <span className="font-semibold text-warning">"{tunnelToReset?.tunnelName}"</span> 的流量吗？
-                </p>
-                <p className="text-small text-default-500 mt-1">
-                  该操作只会重置隧道权限流量不会重置账号流量，重置后该隧道权限的上下行流量将归零，此操作不可撤销。
-                </p>
-                <div className="mt-2 p-2 bg-warning-50 dark:bg-warning-100/10 rounded text-xs">
-                  <div className="text-warning-700 dark:text-warning-300">
-                    当前流量使用情况：
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    <div className="flex justify-between">
-                      <span>上行流量：</span>
-                      <span className="font-mono">{tunnelToReset ? formatFlow(tunnelToReset.outFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>下行流量：</span>
-                      <span className="font-mono">{tunnelToReset ? formatFlow(tunnelToReset.inFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between font-medium">
-                      <span>总计：</span>
-                      <span className="font-mono text-warning-700 dark:text-warning-300">
-                        {tunnelToReset ? formatFlow(calculateTunnelUsedFlow(tunnelToReset)) : '-'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <Button 
-              variant="light" 
-              onPress={onResetTunnelFlowModalClose}
-            >
-              取消
-            </Button>
-            <Button 
-              color="warning" 
-              onPress={handleConfirmResetTunnelFlow}
-              isLoading={resetTunnelFlowLoading}
-            >
-              确认重置
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
       </div>
-    
+
   );
 }
