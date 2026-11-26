@@ -52,10 +52,8 @@ public class ForwardCreationService {
             var grant = userTunnelMapper.selectOne(new QueryWrapper<com.admin.entity.UserTunnel>()
                     .eq("user_id", forward.getUserId()).eq("tunnel_id", forward.getTunnelId()));
             if (grant == null) throw new Rejected("你没有该隧道权限", false);
-            long total = forwardMapper.selectCount(new QueryWrapper<Forward>().eq("user_id", forward.getUserId()));
             long tunnelTotal = forwardMapper.selectCount(new QueryWrapper<Forward>()
                     .eq("user_id", forward.getUserId()).eq("tunnel_id", forward.getTunnelId()));
-            if (owner.getNum() == null || total >= owner.getNum()) throw new Rejected("用户总转发数量已达上限", false);
             if (grant.getNum() == null || tunnelTotal >= grant.getNum()) throw new Rejected("该隧道转发数量已达上限", false);
         }
         forward.setStatus(ForwardStatus.PAUSED);

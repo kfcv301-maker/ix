@@ -157,7 +157,7 @@ test('one failed rule can be retried without rebuilding successful rules', async
 });
 
 test('selective updates preserve Proxy Protocol unless explicitly selected', () => {
-  for (const version of [0, 1, 2]) {
+  for (const version of [0, 1, 2, 3]) {
     const entry = plan([rule(1, { proxyProtocol: version })], [1], { interfaceName: '' }, access)[0];
     assert.equal(entry.payload.proxyProtocol, version);
     assert.deepEqual(entry.changes, [{ field: 'interfaceName', before: 'eth0', after: '' }]);
@@ -175,8 +175,9 @@ test('bulk Proxy Protocol changes use numeric API values and preview both enabli
   assert.ok(writes.every(payload => typeof payload.proxyProtocol === 'number' && payload.strategy === 'round'));
   const disabled = plan(sources, [2], { proxyProtocol: '0' }, access)[0];
   assert.equal(disabled.payload.proxyProtocol, 0);
+  assert.equal(plan(sources, [2], { proxyProtocol: '3' }, access)[0].payload.proxyProtocol, 3);
   assert.deepEqual(disabled.changes, [{ field: 'proxyProtocol', before: '1', after: '0' }]);
-  assert.throws(() => plan(sources, [1], { proxyProtocol: '3' }, access), /Proxy Protocol/);
+  assert.throws(() => plan(sources, [1], { proxyProtocol: '4' }, access), /Proxy Protocol/);
 });
 
 test('older records and exports default to disabled, while invalid protocol values are rejected', () => {
@@ -186,12 +187,13 @@ test('older records and exports default to disabled, while invalid protocol valu
     assert.equal(parseProxyProtocol(JSON.parse(JSON.stringify({ proxyProtocol: version })).proxyProtocol), version);
     assert.equal(parseProxyProtocol(String(version)), version);
   }
-  for (const invalid of ['', 'v1', '3', 3, -1, true, false, [], {}, Number.NaN]) {
+  for (const invalid of ['', 'v1', '4', 4, -1, true, false, [], {}, Number.NaN]) {
     assert.throws(() => parseProxyProtocol(invalid), /Proxy Protocol/);
   }
   assert.equal(proxyProtocolLabel(0), '关闭');
   assert.equal(proxyProtocolLabel(1), 'PROXY v1');
   assert.equal(proxyProtocolLabel(2), 'PROXY v2');
+  assert.equal(proxyProtocolLabel(3), 'PROXY v2 · 来源兼容');
 });
 
 
@@ -202,7 +204,8 @@ test('configured Proxy Protocol versions remain explicitly unverified and missin
     assert.match(notice, /目标接收与真实 IP 识别未验证/);
     assert.equal(proxyProtocolDiagnosisNotice(String(version)), notice);
   }
-  for (const absent of [undefined, null, 0, '0', 3, 'invalid']) {
+  assert.match(proxyProtocolDiagnosisNotice(3), /PROXY v2 · 来源兼容.*目标接收与真实 IP 识别未验证/);
+  for (const absent of [undefined, null, 0, '0', 4, 'invalid']) {
     assert.equal(proxyProtocolDiagnosisNotice(absent), null);
   }
 });

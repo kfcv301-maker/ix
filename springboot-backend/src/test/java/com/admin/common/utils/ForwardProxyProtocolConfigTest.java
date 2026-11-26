@@ -31,11 +31,11 @@ class ForwardProxyProtocolConfigTest {
         else assertEquals("127.0.0.1:8443", tcp.getJSONObject("forwarder").getJSONArray("nodes").getJSONObject(0).getString("addr"));
     }
 
-    @ParameterizedTest @ValueSource(ints = {1, 2})
+    @ParameterizedTest @ValueSource(ints = {1, 2, 3})
     void createAndUpdatePreserveProxyVersionForOrdinaryAndTunnelForwarding(int version) {
         try (MockedStatic<WebSocketServer> socket = mockStatic(WebSocketServer.class)) {
             socket.when(() -> WebSocketServer.send_msg(eq(1L), any(), eq("ForwardProxyProtocolCapabilities")))
-                    .thenReturn(reply(JSONObject.of("forwardProxyProtocol", 2, "proxyProtocolVersions", JSONArray.of(1, 2))));
+                    .thenReturn(reply(JSONObject.of("forwardProxyProtocol", 2, "proxyProtocolVersions", JSONArray.of(1, 2, 3))));
             for (int type : new int[]{1, 2}) {
                 socket.when(() -> WebSocketServer.send_msg(eq(1L), any(JSONArray.class), anyString()))
                         .thenAnswer(call -> { assertSendingOnlyOnIngressTcp(call.getArgument(1), version, type); return reply(null); });
@@ -61,6 +61,16 @@ class ForwardProxyProtocolConfigTest {
                         new Tunnel(), "fifo", null, null, 2).getMsg().contains("升级节点后端"));
                 socket.verify(() -> WebSocketServer.send_msg(eq(1L), any(), eq("UpdateService")), never());
             }
+        }
+    }
+
+    @Test void sourceCompatibilityRequiresExplicitAgentSupport() {
+        try (MockedStatic<WebSocketServer> socket = mockStatic(WebSocketServer.class)) {
+            socket.when(() -> WebSocketServer.send_msg(eq(1L), any(), eq("ForwardProxyProtocolCapabilities")))
+                    .thenReturn(reply(JSONObject.of("forwardProxyProtocol", 2, "proxyProtocolVersions", JSONArray.of(1, 2))));
+            assertTrue(GostUtil.UpdateService(1L, "rule", 18100, null, "127.0.0.1:8443", 1,
+                    new Tunnel(), "fifo", null, null, 3).getMsg().contains("v2 来源兼容"));
+            socket.verify(() -> WebSocketServer.send_msg(eq(1L), any(), eq("UpdateService")), never());
         }
     }
 
@@ -112,7 +122,7 @@ class ForwardProxyProtocolConfigTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(ints = {-1, 3, 65535})
+    @ParameterizedTest @ValueSource(ints = {-1, 4, 65535})
     void invalidInternalVersionsAreRejectedBeforeAnyNodeCommand(int version) {
         try (MockedStatic<WebSocketServer> socket = mockStatic(WebSocketServer.class)) {
             assertThrows(IllegalArgumentException.class, () -> GostUtil.AddService(1L, "rule", 18100, null,

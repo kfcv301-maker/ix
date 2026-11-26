@@ -95,7 +95,10 @@ func expectedCommandProxyHeader(version int, client net.Conn) []byte {
 	if version == 1 {
 		return []byte(fmt.Sprintf("PROXY TCP4 %s %s %d %d\r\n", src.IP, dst.IP, src.Port, dst.Port))
 	}
-	if version == 2 {
+	if version == 2 || version == 3 {
+		if version == 3 {
+			dst = &net.TCPAddr{IP: net.IPv4zero}
+		}
 		b := append([]byte("\r\n\r\n\x00\r\nQUIT\n"), 0x21, 0x11, 0, 12)
 		b = append(b, src.IP.To4()...)
 		b = append(b, dst.IP.To4()...)
@@ -158,7 +161,7 @@ func TestProxyProtocolWebSocketAddAndUpdateCarryHeaders(t *testing.T) {
 	cfg.Handler.Metadata = map[string]any{"proxyProtocol": 0}
 	sendProxyServiceCommand(t, conn, "AddService", cfg, true)
 	checkCommandProxyWire(t, target, cfg.Name, 0)
-	for _, version := range []int{2, 1, 0} {
+	for _, version := range []int{2, 3, 1, 0} {
 		cfg.Handler.Metadata = map[string]any{"proxyProtocol": version}
 		sendProxyServiceCommand(t, conn, "UpdateService", cfg, true)
 		checkCommandProxyWire(t, target, cfg.Name, version)
@@ -170,13 +173,13 @@ func TestProxyProtocolWebSocketAddAndUpdateCarryHeaders(t *testing.T) {
 			checkCommandProxyWire(t, target, cfg.Name, 2)
 		}
 	}
-	for _, version := range []int{1, 2} {
+	for _, version := range []int{1, 2, 3} {
 		cfg.Name = fmt.Sprintf("proxy-json-add-v%d", version)
 		cfg.Handler.Metadata = map[string]any{"proxyProtocol": version}
 		sendProxyServiceCommand(t, conn, "AddService", cfg, true)
 		checkCommandProxyWire(t, target, cfg.Name, version)
 	}
-	for i, invalid := range []any{1.5, -1, 3, true, "invalid", nil} {
+	for i, invalid := range []any{1.5, -1, 4, true, "invalid", nil} {
 		cfg.Name = fmt.Sprintf("proxy-json-invalid-%d", i)
 		cfg.Handler.Metadata = map[string]any{"proxyProtocol": invalid}
 		sendProxyServiceCommand(t, conn, "AddService", cfg, false)

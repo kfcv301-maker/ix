@@ -52,6 +52,10 @@ class ForwardQueuedCreationTest {
     }
 
     @Test void successfulCreateStoresNonActiveRuleBeforeQueueing() {
+        owner.setRoleId(1); owner.setNum(0); owner.setFlow(0L); owner.setExpTime(1L);
+        UserTunnel grant = new UserTunnel(); grant.setNum(2);
+        when(grants.selectOne(any())).thenReturn(grant);
+        when(forwards.selectCount(any())).thenReturn(1L);
         var lease = mock(ForwardPortReservationService.ReservationLease.class);
         when(lease.isSuccess()).thenReturn(true);
         when(ports.reserve(eq(forward), any())).thenReturn(lease);
@@ -75,9 +79,9 @@ class ForwardQueuedCreationTest {
         assertFalse(rejected.isPortConflict());
     }
 
-    @Test void concurrentNewIntentCannotExceedQuotaAfterLock() {
-        owner.setRoleId(1); owner.setNum(1);
-        UserTunnel grant = new UserTunnel(); grant.setNum(10);
+    @Test void concurrentNewIntentCannotExceedTunnelQuotaAfterLock() {
+        owner.setRoleId(1);
+        UserTunnel grant = new UserTunnel(); grant.setNum(1);
         when(grants.selectOne(any())).thenReturn(grant);
         when(forwards.selectCount(any())).thenReturn(1L);
         assertThrows(ForwardCreationService.Rejected.class, () -> service.createQueued(forward));

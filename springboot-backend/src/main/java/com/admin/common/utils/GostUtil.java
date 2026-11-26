@@ -14,7 +14,7 @@ public class GostUtil {
     /** Null means the legacy, disabled setting. Validate even for internal callers. */
     public static int normalizeProxyProtocol(Integer version) {
         if (version == null) return 0;
-        if (version < 0 || version > 2) throw new IllegalArgumentException("Proxy Protocol 仅支持关闭、v1 或 v2");
+        if (version < 0 || version > 3) throw new IllegalArgumentException("Proxy Protocol 仅支持关闭、v1、v2 或 v2 来源兼容");
         return version;
     }
 
@@ -34,7 +34,8 @@ public class GostUtil {
             }
         }
         GostDto denied = new GostDto();
-        denied.setMsg("入口节点未确认支持发送 Proxy Protocol v" + selected + "，请先升级节点后端或检查节点连接");
+        String mode = selected == 3 ? "v2 来源兼容" : "v" + selected;
+        denied.setMsg("入口节点未确认支持发送 Proxy Protocol " + mode + "，请先升级节点后端或检查节点连接");
         return denied;
     }
 

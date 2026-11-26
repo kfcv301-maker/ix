@@ -54,9 +54,7 @@ import {
 import { SearchIcon, EditIcon, DeleteIcon, UserIcon, SettingsIcon } from '@/components/icons';
 import { parseDate } from "@internationalized/date";
 import { ConsoleIcon } from '@/components/console-ui';
-import { UsageMeter } from '@/components/usage-meter';
 import { generateUserPassword } from '@/utils/user-password';
-
 
 // 工具函数
 const formatFlow = (value: number, unit: string = 'bytes'): string => {
@@ -75,18 +73,6 @@ const formatDate = (timestamp: number): string => {
   return new Date(timestamp).toLocaleString();
 };
 
-const getExpireStatus = (expTime: number) => {
-  const now = Date.now();
-  if (expTime < now) {
-    return { color: 'danger' as const, text: '已过期' };
-  }
-  const diffDays = Math.ceil((expTime - now) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 7) {
-    return { color: 'warning' as const, text: `${diffDays}天后过期` };
-  }
-  return { color: 'success' as const, text: '正常' };
-};
-
 // 获取用户状态（根据status字段）
 const getUserStatus = (user: User) => {
   if (user.status === 1) {
@@ -94,10 +80,6 @@ const getUserStatus = (user: User) => {
   } else {
     return { color: 'danger' as const, text: '禁用' };
   }
-};
-
-const calculateUserTotalUsedFlow = (user: User): number => {
-  return (user.inFlow || 0) + (user.outFlow || 0);
 };
 
 const calculateTunnelUsedFlow = (tunnel: UserTunnel): number => {
@@ -149,10 +131,6 @@ export default function UserPage() {
     user: '',
     pwd: '',
     status: 1,
-    flow: 100,
-    num: 10,
-    expTime: null,
-    flowResetTime: 0
   });
   const [userFormLoading, setUserFormLoading] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -226,11 +204,6 @@ export default function UserPage() {
   // 删除隧道权限确认相关状态
   const { isOpen: isDeleteTunnelModalOpen, onOpen: onDeleteTunnelModalOpen, onClose: onDeleteTunnelModalClose } = useDisclosure();
   const [tunnelToDelete, setTunnelToDelete] = useState<UserTunnel | null>(null);
-
-  // 重置流量确认相关状态
-  const { isOpen: isResetFlowModalOpen, onOpen: onResetFlowModalOpen, onClose: onResetFlowModalClose } = useDisclosure();
-  const [userToReset, setUserToReset] = useState<User | null>(null);
-  const [resetFlowLoading, setResetFlowLoading] = useState(false);
 
   // 重置隧道流量确认相关状态
   const { isOpen: isResetTunnelFlowModalOpen, onOpen: onResetTunnelFlowModalOpen, onClose: onResetTunnelFlowModalClose } = useDisclosure();
@@ -381,10 +354,6 @@ export default function UserPage() {
       user: '',
       pwd: newPassword(),
       status: 1,
-      flow: 100,
-      num: 10,
-      expTime: null,
-      flowResetTime: 0
     });
     onUserModalOpen();
   };
@@ -398,10 +367,6 @@ export default function UserPage() {
       user: user.user,
       pwd: '',
       status: user.status,
-      flow: user.flow,
-      num: user.num,
-      expTime: user.expTime ? new Date(user.expTime) : null,
-      flowResetTime: user.flowResetTime ?? 0
     });
     onUserModalOpen();
   };
@@ -430,17 +395,14 @@ export default function UserPage() {
   };
 
   const handleSubmitUser = async () => {
-    if (!userForm.user || (!userForm.pwd && !isEdit) || !userForm.expTime) {
+    if (!userForm.user.trim() || (!userForm.pwd && !isEdit)) {
       toast.error('请填写完整信息');
       return;
     }
 
     setUserFormLoading(true);
     try {
-      const submitData: any = {
-        ...userForm,
-        expTime: userForm.expTime.getTime()
-      };
+      const submitData = { ...userForm, user: userForm.user.trim() };
 
       if (isEdit && !submitData.pwd) {
         delete submitData.pwd;
@@ -604,37 +566,6 @@ export default function UserPage() {
     }
   };
 
-  // 重置流量相关函数
-  const handleResetFlow = (user: User) => {
-    setUserToReset(user);
-    onResetFlowModalOpen();
-  };
-
-  const handleConfirmResetFlow = async () => {
-    if (!userToReset) return;
-
-    setResetFlowLoading(true);
-    try {
-      const response = await resetUserFlow({ 
-        id: userToReset.id, 
-        type: 1 // 1表示重置用户流量
-      });
-      
-      if (response.code === 0) {
-        toast.success('流量重置成功');
-        onResetFlowModalClose();
-        setUserToReset(null);
-        loadUsers(); // 重新加载用户列表
-      } else {
-        toast.error(response.msg || '重置失败');
-      }
-    } catch (error) {
-      toast.error('重置失败');
-    } finally {
-      setResetFlowLoading(false);
-    }
-  };
-
   // 隧道流量重置相关函数
   const handleResetTunnelFlow = (userTunnel: UserTunnel) => {
     setTunnelToReset(userTunnel);
@@ -696,7 +627,7 @@ export default function UserPage() {
       <div className="px-3 lg:px-6 py-8">
       {/* 页面头部 */}
       <div className="flex flex-col gap-4 mb-6">
-        <div className="console-page-heading"><div><h1>用户管理</h1><p>管理账号、流量配额和隧道使用权限。</p></div></div>
+        <div className="console-page-heading"><div><h1>用户管理</h1><p>管理账号和隧道授权，限制在每条授权中设置。</p></div></div>
         
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
           <div className="flex items-center gap-3 flex-1 max-w-md">
@@ -762,9 +693,7 @@ export default function UserPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
           {users.map((user) => {
             const userStatus = getUserStatus(user);
-            const expStatus = user.expTime ? getExpireStatus(user.expTime) : null;
-            const usedFlow = calculateUserTotalUsedFlow(user);
-            const flowPercent = user.flow > 0 ? (usedFlow / (user.flow * 1024 * 1024 * 1024)) * 100 : 0;
+
             
             return (
               <Card 
@@ -793,55 +722,9 @@ export default function UserPage() {
                 </CardHeader>
 
                 <CardBody className="pt-0 pb-3">
-                  <div className="space-y-2">
-                    {/* 流量信息 */}
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">流量限制</span>
-                        <span className="font-medium text-xs">{formatFlow(user.flow, 'gb')}</span>
-                      </div>
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">已使用</span>
-                        <span className="font-medium text-xs text-danger">{formatFlow(usedFlow)}</span>
-                      </div>
-                      <UsageMeter percentage={flowPercent} unlimited={user.flow === 99999} size="sm"/>
-                    </div>
 
-                    {/* 其他信息 */}
-                    <div className="space-y-1.5 pt-2 border-t border-divider">
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">转发数量</span>
-                        <span className="font-medium text-xs">{user.num}</span>
-                      </div>
-                      <div className="flex justify-between text-sm">
-                        <span className="text-default-600">重置日期</span>
-                        <span className="text-xs">{user.flowResetTime === 0 ? '不重置' : `每月${user.flowResetTime}号`}</span>
-                      </div>
-                      {user.expTime && (
-                        <div className="flex justify-between text-sm">
-                          <span className="text-default-600">过期时间</span>
-                          <div className="text-right">
-                            {expStatus && expStatus.color === 'success' ? (
-                              <div className="text-xs">{formatDate(user.expTime)}</div>
-                            ) : (
-                              <Chip 
-                                color={expStatus?.color || 'default'} 
-                                variant="flat" 
-                                size="sm"
-                                className="text-xs"
-                              >
-                                {expStatus?.text || '未知状态'}
-                              </Chip>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  
-                  <div className="space-y-1.5 mt-3">
-                    {/* 第一行：编辑和重置 */}
-                    <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 pt-2">
+
                       <Button
                         size="sm"
                         variant="flat"
@@ -852,24 +735,7 @@ export default function UserPage() {
                       >
                         编辑
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="flat"
-                        color="warning"
-                        onPress={() => handleResetFlow(user)}
-                        className="flex-1 min-h-8"
-                        startContent={
-                          <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                          </svg>
-                        }
-                      >
-                        重置
-                      </Button>
-                    </div>
-                    
-                    {/* 第二行：权限和删除 */}
-                    <div className="flex gap-1.5">
+
                       <Button
                         size="sm"
                         variant="flat"
@@ -891,7 +757,7 @@ export default function UserPage() {
                         删除
                       </Button>
                     </div>
-                  </div>
+
                 </CardBody>
               </Card>
             );
@@ -910,7 +776,6 @@ export default function UserPage() {
           />
         </div>
       )}
-
 
       {/* 用户表单模态框 */}
       <Modal
@@ -950,64 +815,7 @@ export default function UserPage() {
                 </div>
                 <p className="user-password-hint">{isEdit ? '留空则保留原密码' : '自动生成 20 位密码，含大小写字母、数字和符号，可手动修改。'}</p>
               </div>
-              <Input
-                label="流量限制(GB)"
-                type="number"
-                value={userForm.flow.toString()}
-                onChange={(e) => {
-                  const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                  setUserForm(prev => ({ ...prev, flow: value }));
-                }}
-                min="1"
-                max="99999"
-                isRequired
-              />
-              <Input
-                label="转发数量"
-                type="number"
-                value={userForm.num.toString()}
-                onChange={(e) => {
-                  const value = Math.min(Math.max(Number(e.target.value) || 0, 1), 99999);
-                  setUserForm(prev => ({ ...prev, num: value }));
-                }}
-                min="1"
-                max="99999"
-                isRequired
-              />
-              <Select
-                label="流量重置日期"
-                selectedKeys={[userForm.flowResetTime.toString()]}
-                onSelectionChange={(keys) => {
-                  const value = Array.from(keys)[0] as string;
-                  setUserForm(prev => ({ ...prev, flowResetTime: Number(value) }));
-                }}
-              >
-                <>
-                  <SelectItem key="0" textValue="不重置">
-                    不重置
-                  </SelectItem>
-                {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                  <SelectItem key={day.toString()} textValue={`每月${day}号（0点重置）`}>
-                    每月{day}号（0点重置）
-                  </SelectItem>
-                ))}
-                </>
-              </Select>
-              <DatePicker
-                label="过期时间"
-                value={userForm.expTime ? parseDate(userForm.expTime.toISOString().split('T')[0]) as any : null}
-                onChange={(date) => {
-                  if (date) {
-                    const jsDate = new Date(date.year, date.month - 1, date.day, 23, 59, 59);
-                    setUserForm(prev => ({ ...prev, expTime: jsDate }));
-                  } else {
-                    setUserForm(prev => ({ ...prev, expTime: null }));
-                  }
-                }}
-                isRequired
-                showMonthAndYearPickers
-                className="cursor-pointer"
-              />
+
             </div>
             
             <RadioGroup
@@ -1616,75 +1424,6 @@ export default function UserPage() {
               onPress={handleConfirmRemoveTunnel}
             >
               确认删除
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
-
-      {/* 重置流量确认对话框 */}
-      <Modal
-        isOpen={isResetFlowModalOpen}
-        onClose={onResetFlowModalClose}
-        size="2xl"
-      scrollBehavior="outside"
-      backdrop="blur"
-      placement="center"
-      >
-        <ModalContent>
-          <ModalHeader className="flex flex-col gap-1">
-            确认重置流量
-          </ModalHeader>
-          <ModalBody>
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-warning-100 rounded-full flex items-center justify-center">
-                <svg className="w-6 h-6 text-warning" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="flex-1">
-                <p className="text-foreground">
-                  确定要重置用户 <span className="font-semibold text-warning">"{userToReset?.user}"</span> 的流量吗？
-                </p>
-                <p className="text-small text-default-500 mt-1">
-                  该操作只会重置账号流量不会重置隧道权限流量，重置后该用户的上下行流量将归零，此操作不可撤销。
-                </p>
-                <div className="mt-2 p-2 bg-warning-50 dark:bg-warning-100/10 rounded text-xs">
-                  <div className="text-warning-700 dark:text-warning-300">
-                    当前流量使用情况：
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    <div className="flex justify-between">
-                      <span>上行流量：</span>
-                      <span className="font-mono">{userToReset ? formatFlow(userToReset.outFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>下行流量：</span>
-                      <span className="font-mono">{userToReset ? formatFlow(userToReset.inFlow || 0) : '-'}</span>
-                    </div>
-                    <div className="flex justify-between font-medium">
-                      <span>总计：</span>
-                      <span className="font-mono text-warning-700 dark:text-warning-300">
-                        {userToReset ? formatFlow(calculateUserTotalUsedFlow(userToReset)) : '-'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <Button 
-              variant="light" 
-              onPress={onResetFlowModalClose}
-            >
-              取消
-            </Button>
-            <Button 
-              color="warning" 
-              onPress={handleConfirmResetFlow}
-              isLoading={resetFlowLoading}
-            >
-              确认重置
             </Button>
           </ModalFooter>
         </ModalContent>

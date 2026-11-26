@@ -79,8 +79,7 @@ public class ForwardPauseTaskExecutor {
         User user = userService.getById(forward.getUserId());
         if (user == null) return true;
         if (Objects.equals(user.getRoleId(), 0)) return false;
-        if (!Objects.equals(user.getStatus(), 1) || isExpired(user.getExpTime())
-                || isQuotaExceeded(user.getFlow(), user.getInFlow(), user.getOutFlow())) {
+        if (!Objects.equals(user.getStatus(), 1)) {
             return true;
         }
 

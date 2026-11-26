@@ -68,7 +68,7 @@ assert {row['id']: row.get('proxyProtocol') for row in response['data']} == {303
 
 snapshot = sql('SELECT GROUP_CONCAT(CONCAT(id,":",proxy_protocol) ORDER BY id) '
                'FROM forward WHERE id BETWEEN 300 AND 303')
-for value in (-1, 3):
+for value in (-1, 4):
     for path, extra in [('forward/create', {}), ('forward/update', {'id': 301, 'userId': 1})]:
         response = api(path, dict(name='proxy-invalid', tunnelId=300, inPort=26001,
                                   remoteAddr='127.0.0.1:9999', proxyProtocol=value, **extra), admin_token)

@@ -27,10 +27,6 @@ export interface UserForm {
   user: string;
   pwd?: string;
   status: number;
-  flow: number;
-  num: number;
-  expTime: Date | null;
-  flowResetTime: number;
 }
 
 export interface UserTunnel {

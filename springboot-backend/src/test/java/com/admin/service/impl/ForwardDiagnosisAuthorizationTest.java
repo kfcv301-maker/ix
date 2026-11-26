@@ -78,10 +78,10 @@ class ForwardDiagnosisAuthorizationTest {
         wire.verifyNoInteractions();
     }
 
-    @Test void expiredAccountAndPrivateTunnelTransferCannotProbe() {
-        user.setExpTime(1L);
+    @Test void disabledAccountAndPrivateTunnelTransferCannotProbe() {
+        user.setStatus(0);
         assertEquals(403, service.diagnoseForward(1L).getCode());
-        user.setExpTime(null); tunnel.setOwnerUserId(8L);
+        user.setStatus(1); tunnel.setOwnerUserId(8L);
         assertEquals(403, service.diagnoseForward(1L).getCode());
         tunnel.setOwnerUserId(null); tunnel.setStatus(0);
         assertEquals(403, service.diagnoseForward(1L).getCode());

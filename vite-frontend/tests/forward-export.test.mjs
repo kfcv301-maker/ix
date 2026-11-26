@@ -84,7 +84,7 @@ test('malformed interface values are rejected before any create request', () => 
   }
   assert.equal(parseInterface('  eth1  '), 'eth1');
   assert.equal(parseInterface(null), '');
-  assert.throws(() => bundle([source(1, { proxyProtocol: 3 })], 9), /Proxy Protocol/);
+  assert.throws(() => bundle([source(1, { proxyProtocol: 4 })], 9), /Proxy Protocol/);
 });
 
 test('unsupported or malformed JSON cannot be mistaken for a successful backup import', () => {

@@ -41,7 +41,7 @@ public class ForwardUpdateDto {
 
     /** Omitted values preserve the existing setting for older clients. */
     @Min(value = 0, message = "Proxy Protocol 仅支持关闭、v1 或 v2")
-    @Max(value = 2, message = "Proxy Protocol 仅支持关闭、v1 或 v2")
+    @Max(value = 3, message = "Proxy Protocol 仅支持关闭、v1、v2 或 v2 来源兼容")
     private Integer proxyProtocol;
     
     /**

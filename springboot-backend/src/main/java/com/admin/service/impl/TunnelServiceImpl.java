@@ -1,6 +1,7 @@
 package com.admin.service.impl;
 
 import cn.hutool.core.util.StrUtil;
+import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.*;
 
 import com.admin.common.lang.R;
@@ -243,12 +244,13 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             UserTunnel grant = new UserTunnel();
             grant.setUserId(user.getId().intValue());
             grant.setTunnelId(tunnel.getId().intValue());
-            grant.setFlow(user.getFlow());
+            // Use the same grant defaults as administrator assignment.
+            grant.setFlow(100L);
             grant.setInFlow(0L);
             grant.setOutFlow(0L);
-            grant.setNum(user.getNum());
-            grant.setExpTime(user.getExpTime());
-            grant.setFlowResetTime(user.getFlowResetTime());
+            grant.setNum(10);
+            grant.setExpTime(AccountAccess.NO_EXPIRY);
+            grant.setFlowResetTime(0L);
             grant.setEntryAddressMode("NONE");
             grant.setStatus(1);
             if (userTunnelMapper.insert(grant) != 1) {

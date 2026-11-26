@@ -713,8 +713,6 @@ public class ForwardSyncTaskService {
             return "隧道归属已变化";
         }
         long now = System.currentTimeMillis();
-        if (owner.getExpTime() != null && owner.getExpTime() <= now) return "转发所属用户已到期";
-        if (!hasRemainingQuota(owner.getFlow(), owner.getInFlow(), owner.getOutFlow())) return "转发所属用户流量已用完";
 
         UserTunnel userTunnel = findUserTunnel(forward);
         if (userTunnel == null) return "转发所属用户没有该隧道权限";

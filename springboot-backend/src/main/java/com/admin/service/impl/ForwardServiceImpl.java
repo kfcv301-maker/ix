@@ -216,7 +216,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         if (currentUser.getRoleId() != ADMIN_ROLE_ID) {
             User user = userService.getById(currentUser.getUserId());
             if (user == null) return R.err("用户不存在");
-            if (user.getStatus() == 0) return R.err("用户已到期或被禁用");
+            if (user.getStatus() == 0) return R.err("用户已禁用");
         }
 
 
@@ -421,7 +421,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         if (Objects.equals(user.getRoleId(), ADMIN_ROLE_ID)) return true;
         long now = System.currentTimeMillis();
         if (!Objects.equals(latest.getUserId(), requester.getUserId())
-                || (user.getExpTime() != null && user.getExpTime() <= now)
                 || !Objects.equals(tunnel.getStatus(), TUNNEL_STATUS_ACTIVE)
                 || (tunnel.getOwnerUserId() != null
                 && !Objects.equals(tunnel.getOwnerUserId(), requester.getUserId().longValue()))) return false;
@@ -839,9 +838,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         if (!Objects.equals(userInfo.getStatus(), USER_STATUS_ACTIVE)) {
             return UserPermissionResult.error("用户已到期或被禁用");
         }
-        if (userInfo.getExpTime() != null && userInfo.getExpTime() <= System.currentTimeMillis()) {
-            return UserPermissionResult.error("当前账号已到期");
-        }
 
         // 检查用户隧道权限
         UserTunnel userTunnel = getUserTunnel(currentUser.getUserId(), tunnel.getId().intValue());
@@ -861,17 +857,13 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // Flow is stored as a quota in GB and the used counters are stored in
         // bytes. Checking only whether a quota was configured allowed an edit
         // to restart a forward after its quota had already been consumed.
-        if (userInfo.getFlow() == null || userInfo.getFlow() <= 0
-                || userInfo.getFlow() * BYTES_TO_GB <= userInfo.getInFlow() + userInfo.getOutFlow()) {
-            return UserPermissionResult.error("用户总流量已用完");
-        }
         if (userTunnel.getFlow() == null || userTunnel.getFlow() <= 0
                 || userTunnel.getFlow() * BYTES_TO_GB <= userTunnel.getInFlow() + userTunnel.getOutFlow()) {
             return UserPermissionResult.error("该隧道流量已用完");
         }
 
         // 转发数量限制检查
-        R quotaCheckResult = checkForwardQuota(currentUser.getUserId(), tunnel.getId().intValue(), userTunnel, userInfo, excludeForwardId);
+        R quotaCheckResult = checkForwardQuota(currentUser.getUserId(), tunnel.getId().intValue(), userTunnel, excludeForwardId);
         if (quotaCheckResult.getCode() != 0) {
             return UserPermissionResult.error(quotaCheckResult.getMsg());
         }
@@ -882,17 +874,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     /**
      * 检查用户转发数量限制
      */
-    private R checkForwardQuota(Integer userId, Integer tunnelId, UserTunnel userTunnel, User userInfo, Long excludeForwardId) {
-        // 检查用户总转发数量限制
-        QueryWrapper<Forward> userQuery = new QueryWrapper<Forward>().eq("user_id", userId);
-        if (excludeForwardId != null) {
-            userQuery.ne("id", excludeForwardId);
-        }
-        long userForwardCount = this.count(userQuery);
-        if (userForwardCount >= userInfo.getNum()) {
-            return R.err("用户总转发数量已达上限，当前限制：" + userInfo.getNum() + "个");
-        }
-
+    private R checkForwardQuota(Integer userId, Integer tunnelId, UserTunnel userTunnel, Long excludeForwardId) {
         // 检查用户在该隧道的转发数量限制
         QueryWrapper<Forward> tunnelQuery = new QueryWrapper<Forward>()
                 .eq("user_id", userId)
@@ -903,43 +885,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         long tunnelForwardCount = this.count(tunnelQuery);
-        if (tunnelForwardCount >= userTunnel.getNum()) {
+        if (userTunnel.getNum() == null || tunnelForwardCount >= userTunnel.getNum()) {
             return R.err("该隧道转发数量已达上限，当前限制：" + userTunnel.getNum() + "个");
-        }
-
-        return R.ok();
-    }
-
-    /**
-     * 检查用户流量限制
-     */
-    private R checkUserFlowLimits(Integer userId, Tunnel tunnel) {
-        User userInfo = userService.getById(userId);
-        if (userInfo.getExpTime() != null && userInfo.getExpTime() <= System.currentTimeMillis()) {
-            return R.err("当前账号已到期");
-        }
-
-        UserTunnel userTunnel = getUserTunnel(userId, tunnel.getId().intValue());
-        if (userTunnel == null) {
-            return R.err("你没有该隧道权限");
-        }
-
-        // 检查隧道权限到期时间
-        if (userTunnel.getExpTime() != null && userTunnel.getExpTime() <= System.currentTimeMillis()) {
-            return R.err("该隧道权限已到期，无法恢复服务");
-        }
-
-        // 检查用户总流量限制
-        if (userInfo.getFlow() * BYTES_TO_GB <= userInfo.getInFlow() + userInfo.getOutFlow()) {
-            return R.err("用户总流量已用完，无法恢复服务");
-        }
-
-        // 检查隧道流量限制
-        // 数据库中的流量已按计费类型处理，直接使用总和
-        long tunnelFlow = userTunnel.getInFlow() + userTunnel.getOutFlow();
-
-        if (userTunnel.getFlow() * BYTES_TO_GB <= tunnelFlow) {
-            return R.err("该隧道流量已用完，无法恢复服务");
         }
 
         return R.ok();

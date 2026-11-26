@@ -51,12 +51,7 @@ public class OpenApiController extends BaseController {
         String headerValue;
 
         if ("-1".equals(tunnel)) {
-            headerValue = buildSubscriptionHeader(
-                    userInfo.getOutFlow(),
-                    userInfo.getInFlow(),
-                    userInfo.getFlow() * GIGA,
-                    userInfo.getExpTime() / 1000
-            );
+            headerValue = String.format("upload=%d; download=%d", userInfo.getInFlow(), userInfo.getOutFlow());
         } else {
             UserTunnel tunnelInfo = userTunnelService.getById(tunnel);
             if (tunnelInfo == null) return R.err("隧道不存在");

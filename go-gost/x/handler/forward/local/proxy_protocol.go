@@ -11,6 +11,8 @@ import (
 	proxyproto "github.com/pires/go-proxyproto"
 )
 
+const proxyProtocolV2SourceOnly = 3
+
 // writeProxyProtocol writes to the fully established destination stream, not to
 // a tunnel's outer socket. A relay chain therefore carries this header as its
 // first application bytes, preserving the addresses seen at the public ingress.
@@ -20,15 +22,28 @@ func (h *forwardHandler) writeProxyProtocol(ctx context.Context, network string,
 		return nil
 	}
 	src, srcOK := client.RemoteAddr().(*net.TCPAddr)
-	dst, dstOK := client.LocalAddr().(*net.TCPAddr)
-	if !srcOK || !dstOK || src.IP.To16() == nil || dst.IP.To16() == nil ||
-		(src.IP.To4() == nil) != (dst.IP.To4() == nil) {
-		return fmt.Errorf("send PROXY protocol header: ingress TCP addresses are unavailable or incompatible")
+	if !srcOK || src == nil || src.IP.To16() == nil {
+		return fmt.Errorf("send PROXY protocol header: ingress client address is unavailable")
 	}
-	if h.md.proxyProtocol == 2 {
-		dst = proxyV2Destination(src, dst, runtimeconfig.ProxyProtocolIngressIPv4())
+	version := byte(h.md.proxyProtocol)
+	var dst *net.TCPAddr
+	if h.md.proxyProtocol == proxyProtocolV2SourceOnly {
+		version = 2
+		dst = &net.TCPAddr{IP: net.IPv6zero}
+		if src.IP.To4() != nil {
+			dst.IP = net.IPv4zero
+		}
+	} else {
+		var dstOK bool
+		dst, dstOK = client.LocalAddr().(*net.TCPAddr)
+		if !dstOK || dst == nil || dst.IP.To16() == nil || (src.IP.To4() == nil) != (dst.IP.To4() == nil) {
+			return fmt.Errorf("send PROXY protocol header: ingress TCP addresses are unavailable or incompatible")
+		}
+		if version == 2 {
+			dst = proxyV2Destination(src, dst, runtimeconfig.ProxyProtocolIngressIPv4())
+		}
 	}
-	header := proxyproto.HeaderProxyFromAddrs(byte(h.md.proxyProtocol), src, dst)
+	header := proxyproto.HeaderProxyFromAddrs(version, src, dst)
 	deadline := time.Now().Add(h.md.readTimeout)
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
 		deadline = contextDeadline

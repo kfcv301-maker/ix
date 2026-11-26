@@ -40,7 +40,7 @@ class ForwardProxyProtocolServiceTest {
         assertEquals(0, result.getProxyProtocol());
     }
 
-    @ParameterizedTest @ValueSource(ints = {0, 1, 2})
+    @ParameterizedTest @ValueSource(ints = {0, 1, 2, 3})
     void anExplicitEditCanDisableOrSelectEitherVersion(int version) {
         ForwardUpdateDto update = edit(); update.setProxyProtocol(version);
         Forward result = ReflectionTestUtils.invokeMethod(new ForwardServiceImpl(), "updateForwardEntity", update,
@@ -49,7 +49,7 @@ class ForwardProxyProtocolServiceTest {
         assertEquals(7, result.getUserId());
     }
 
-    @ParameterizedTest @ValueSource(ints = {-1, 3})
+    @ParameterizedTest @ValueSource(ints = {-1, 4})
     void serviceAndHttpValidationBothRejectInvalidVersionsBeforeLookingUpNodes(int version) {
         ForwardDto create = new ForwardDto(); create.setProxyProtocol(version);
         ForwardUpdateDto update = edit(); update.setProxyProtocol(version);

@@ -21,12 +21,12 @@ func parseForwardProxyProtocol(md mdata.Metadata) (int, error) {
 	}
 	value := md.Get("proxyProtocol")
 	invalid := func() (int, error) {
-		return 0, fmt.Errorf("invalid proxyProtocol value (%T): expected integer 0, 1 or 2", value)
+		return 0, fmt.Errorf("invalid proxyProtocol value (%T): expected integer 0, 1, 2 or 3", value)
 	}
 	switch v := value.(type) {
 	case string:
 		n, err := strconv.Atoi(v)
-		if err == nil && n >= 0 && n <= 2 {
+		if err == nil && n >= 0 && n <= proxyProtocolV2SourceOnly {
 			return n, nil
 		}
 	case json.Number:
@@ -38,7 +38,7 @@ func parseForwardProxyProtocol(md mdata.Metadata) (int, error) {
 		if err != nil || !validProxyProtocolNumber(n) {
 			return invalid()
 		}
-		// Do not accept a fractional JSON decimal that rounds to 0, 1 or 2.
+		// Do not accept a fractional JSON decimal that rounds to a supported integer.
 		// Handle exact zero before Rat parsing to avoid huge exponents making
 		// an unnecessary large denominator (e.g. 0e-999999999).
 		mantissa := strings.SplitN(strings.ToLower(text), "e", 2)[0]
@@ -48,12 +48,12 @@ func parseForwardProxyProtocol(md mdata.Metadata) (int, error) {
 		if n == 0 {
 			return invalid()
 		}
-		// A bounded-length value whose float is 1 or 2 has a bounded decimal
+		// A bounded-length value whose float is a supported integer has a bounded decimal
 		// exponent. Exact rational parsing now cannot allocate unbounded data.
 		rational, ok := new(big.Rat).SetString(text)
 		if ok && rational.IsInt() && rational.Num().IsInt64() {
 			exact := rational.Num().Int64()
-			if exact >= 0 && exact <= 2 {
+			if exact >= 0 && exact <= proxyProtocolV2SourceOnly {
 				return int(exact), nil
 			}
 		}
@@ -70,11 +70,11 @@ func parseForwardProxyProtocol(md mdata.Metadata) (int, error) {
 			integer := reflect.ValueOf(value)
 			switch integer.Kind() {
 			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-				if n := integer.Int(); n >= 0 && n <= 2 {
+				if n := integer.Int(); n >= 0 && n <= proxyProtocolV2SourceOnly {
 					return int(n), nil
 				}
 			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-				if n := integer.Uint(); n <= 2 {
+				if n := integer.Uint(); n <= proxyProtocolV2SourceOnly {
 					return int(n), nil
 				}
 			}
@@ -84,5 +84,5 @@ func parseForwardProxyProtocol(md mdata.Metadata) (int, error) {
 }
 
 func validProxyProtocolNumber(value float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 2 && math.Trunc(value) == value
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= proxyProtocolV2SourceOnly && math.Trunc(value) == value
 }

@@ -4,10 +4,10 @@ import cloud.tianai.captcha.application.ImageCaptchaApplication;
 import cloud.tianai.captcha.spring.plugins.secondary.SecondaryVerificationApplication;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.StrUtil;
+import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.*;
 import com.admin.common.lang.R;
 import com.admin.common.service.UserIngressAddressService;
-import com.admin.common.task.ForwardPauseTaskService;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.PasswordHashes;
 import com.admin.common.utils.VpsTerminalWebSocketHandler;
@@ -27,7 +27,6 @@ import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -135,15 +134,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     @Resource
     private RealtimeTicketService realtimeTicketService;
 
-    /**
-     * The pause worker reads UserService, so inject the reverse edge lazily.
-     * It persists the node work after entitlement changes instead of claiming
-     * that a disabled user has already been stopped.
-     */
-    @Resource
-    @Lazy
-    private ForwardPauseTaskService forwardPauseTaskService;
-
     @Resource
     @Lazy
     private com.admin.common.task.ForwardSyncTaskService forwardSyncTaskService;
@@ -209,7 +199,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         boolean result = this.save(user);
         
         if (result) {
-            // 3. 添加到期时间延时任务
             return R.ok(SUCCESS_CREATE_MSG);
         } else {
             return R.err(ERROR_CREATE_FAILED);
@@ -300,14 +289,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             if (updateUser.getTokenVersion() != null) {
                 revokeLiveSessions(existingUser.getId());
             }
-            // A manual disable, expiry reduction, or quota reduction needs the
-            // same durable multi-node pause path as a flow-triggered limit.
             if (Objects.equals(userUpdateDto.getStatus(), 0)) {
                 forwardSyncTaskService.pauseAllForUser(existingUser.getId());
-            } else {
-                forwardPauseTaskService.enqueueForCurrentLimits(existingUser.getId(), null);
             }
-            // 5. 处理到期时间延时任务
             return R.ok(SUCCESS_UPDATE_MSG);
         } else {
             return R.err(ERROR_UPDATE_FAILED);
@@ -530,7 +514,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     private User buildNewUserEntity(UserDto userDto) {
         User user = new User();
-        BeanUtils.copyProperties(userDto, user);
+        user.setUser(userDto.getUser());
+        user.setExpTime(AccountAccess.NO_EXPIRY);
+        user.setFlow(AccountAccess.NO_TRAFFIC_LIMIT_GB);
+        user.setNum(AccountAccess.NO_FORWARD_LIMIT);
+        user.setFlowResetTime(0L);
         
         // 设置加密密码
         user.setPwd(PasswordHashes.encode(userDto.getPwd()));
@@ -568,7 +556,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     private User buildUpdateUserEntity(UserUpdateDto userUpdateDto, User existingUser) {
         User user = new User();
-        BeanUtils.copyProperties(userUpdateDto, user);
+        user.setId(userUpdateDto.getId());
+        user.setUser(userUpdateDto.getUser());
+        user.setStatus(userUpdateDto.getStatus());
         
         // A password reset by an administrator must invalidate the target
         // user's existing browser and WebSocket JWTs just like self-service
@@ -706,11 +696,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         userInfo.setId(user.getId());
         userInfo.setUser(user.getUser());
         userInfo.setStatus(user.getStatus());
-        userInfo.setFlow(user.getFlow());
+        userInfo.setFlow(AccountAccess.NO_TRAFFIC_LIMIT_GB);
         userInfo.setInFlow(user.getInFlow());
         userInfo.setOutFlow(user.getOutFlow());
-        userInfo.setNum(user.getNum());
-        userInfo.setExpTime(user.getExpTime());
+        userInfo.setNum(AccountAccess.NO_FORWARD_LIMIT);
+        userInfo.setExpTime(AccountAccess.NO_EXPIRY);
         userInfo.setFlowResetTime(user.getFlowResetTime());
         userInfo.setCreatedTime(user.getCreatedTime());
         userInfo.setUpdatedTime(user.getUpdatedTime());
