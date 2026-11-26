@@ -49,7 +49,6 @@ export default function ProfilePage() {
 
   const adminMenuItems = [
     { path: '/user', label: '用户管理', icon: 'user', description: '管理用户账户与权限' },
-    { path: '/limit', label: '限速管理', icon: 'limit', description: '设置用户限速策略' },
     { path: '/config', label: '网站配置', icon: 'config', description: '管理站点信息与系统设置' },
   ];
 

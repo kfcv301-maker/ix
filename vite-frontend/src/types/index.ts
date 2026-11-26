@@ -27,10 +27,6 @@ export interface UserForm {
   user: string;
   pwd?: string;
   status: number;
-  flow: number;
-  num: number;
-  expTime: Date | null;
-  flowResetTime: number;
 }
 
 export interface UserTunnel {
@@ -59,14 +55,7 @@ export interface UserTunnel {
 }
 
 export interface UserTunnelForm {
-  tlsPolicy: 'UNRESTRICTED' | 'TLS_ONLY' | 'TLS_DENY';
-  allowUdp: boolean;
   tunnelId: number | null;
-  flow: number;
-  num: number;
-  expTime: Date | null;
-  flowResetTime: number;
-  speedId: number | null;
   entryAddressMode: 'NONE' | 'DEFAULT' | 'CUSTOM';
   entryDomainId: number | null;
 }

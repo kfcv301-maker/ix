@@ -234,7 +234,8 @@ public class CheckGostConfigAsync {
         }
         Set<Long> existingLimiterIds = new HashSet<>();
         if (!reportedLimiterIds.isEmpty()) {
-            for (SpeedLimit speedLimit : speedLimitService.listByIds(reportedLimiterIds)) {
+            for (SpeedLimit speedLimit : speedLimitService.list(
+                    assignedLimiterQuery().in("id", reportedLimiterIds))) {
                 existingLimiterIds.add(speedLimit.getId());
             }
         }
@@ -277,7 +278,7 @@ public class CheckGostConfigAsync {
                 tunnelIds.add(tunnel.getId());
             }
             List<SpeedLimit> speedLimits = speedLimitService.list(
-                    new QueryWrapper<SpeedLimit>().in("tunnel_id", tunnelIds));
+                    assignedLimiterQuery().in("tunnel_id", tunnelIds));
             if (speedLimits != null && !speedLimits.isEmpty()) {
                 List<ConfigItem> limiters = gostConfig.getLimiters();
                 Set<Long> limiterIds = new HashSet<>();
@@ -307,6 +308,11 @@ public class CheckGostConfigAsync {
             }
         }, "同步限流器 ");
         return confirmedLimiters;
+    }
+
+    private QueryWrapper<SpeedLimit> assignedLimiterQuery() {
+        return new QueryWrapper<SpeedLimit>()
+                .apply("EXISTS (SELECT 1 FROM user_tunnel WHERE user_tunnel.speed_id = speed_limit.id)");
     }
 
     /**
