@@ -19,11 +19,8 @@ public interface ForwardPauseTaskMapper extends BaseMapper<ForwardPauseTask> {
             + "SELECT f.id, 'pending', 0, NULL, #{now}, #{now}, 1 "
             + "FROM forward f INNER JOIN `user` u ON u.id = f.user_id "
             + "WHERE f.user_id = #{userId} AND f.status = 1 AND u.role_id <> 0 "
-            + "AND (u.status <> 1 OR u.exp_time <= #{now} OR u.flow <= 0 "
-            + "OR u.in_flow + u.out_flow >= u.flow * #{bytesPerGb})")
-    int enqueueBlockedUserForwards(@Param("userId") Long userId,
-                                   @Param("now") Long now,
-                                   @Param("bytesPerGb") Long bytesPerGb);
+            + "AND u.status <> 1")
+    int enqueueBlockedUserForwards(@Param("userId") Long userId, @Param("now") Long now);
 
     @Insert("INSERT IGNORE INTO forward_pause_task "
             + "(forward_id, task_status, attempts, last_error, created_time, updated_time, status) "

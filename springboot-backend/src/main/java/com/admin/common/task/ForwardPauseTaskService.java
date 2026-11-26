@@ -87,24 +87,6 @@ public class ForwardPauseTaskService {
         }
     }
 
-    /**
-     * Expiry handling changes the entitlement and creates its compensation
-     * work in one transaction. A process stop between those two writes can no
-     * longer leave a disabled account with live services and no retry record.
-     */
-    @Transactional
-    public int disableExpiredUserAndQueue(Long userId) {
-        if (userId == null) return 0;
-        long now = System.currentTimeMillis();
-        UpdateWrapper<User> disable = new UpdateWrapper<>();
-        disable.eq("id", userId).eq("status", 1)
-                .set("status", 0).set("updated_time", now);
-        if (!userService.update(null, disable)) {
-            return 0;
-        }
-        return forwardPauseTaskMapper.enqueueBlockedUserForwards(userId, now, BYTES_TO_GB);
-    }
-
     @Transactional
     public int disableExpiredUserTunnelAndQueue(UserTunnel userTunnel) {
         if (userTunnel == null || userTunnel.getId() == null || userTunnel.getUserId() == null) return 0;
@@ -185,8 +167,7 @@ public class ForwardPauseTaskService {
     }
 
     private boolean isUserBlocked(User user) {
-        return !Objects.equals(user.getStatus(), 1) || isExpired(user.getExpTime())
-                || isQuotaExceeded(user.getFlow(), user.getInFlow(), user.getOutFlow());
+        return !Objects.equals(user.getStatus(), 1);
     }
 
     private boolean isUserTunnelBlocked(UserTunnel userTunnel) {

@@ -30,8 +30,8 @@ func TestForwardProxyProtocolMetadataAcceptsJSONAndIntegerValues(t *testing.T) {
 }
 
 func TestForwardProxyProtocolMetadataRejectsInvalidExplicitValues(t *testing.T) {
-	for _, value := range []any{nil, true, false, -1, 3, int64(math.MaxInt64), uint64(math.MaxUint64),
-		0.5, 2.1, -0.1, math.NaN(), math.Inf(1), math.Inf(-1), "", "true", "2.0", "invalid", "3",
+	for _, value := range []any{nil, true, false, -1, 4, int64(math.MaxInt64), uint64(math.MaxUint64),
+		0.5, 2.1, -0.1, math.NaN(), math.Inf(1), math.Inf(-1), "", "true", "2.0", "invalid", "4",
 		json.Number("1.0000000000000000000001"), json.Number("0.0000000000000000000001"),
 		json.Number("2e99999999"), json.Number("NaN"), json.Number("null"), json.Number("-1"),
 		[]int{2}, map[string]any{"version": 2}} {

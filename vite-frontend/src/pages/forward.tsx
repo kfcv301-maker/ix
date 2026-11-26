@@ -1797,7 +1797,7 @@ export default function ForwardPage() {
                   {bulkSelectionMode && <td><input type="checkbox" aria-label={`选择规则 ${forward.name}`} checked={bulkSelectedIds.has(forward.id)} disabled={bulkApplying || bulkModalOpen || operatingForwardIds.has(forward.id)} onChange={event => { const checked = event.target.checked; setBulkSelectedIds(previous => { const next = new Set(previous); if (checked) next.add(forward.id); else next.delete(forward.id); return next; }); }}/></td>}
                   <td className="console-cell-name"><span className="console-table-name" title={forward.name}>{forward.name}</span><span className="console-table-secondary">#{forward.id} · {forward.userName || '我的账号'}{forward.vpsHostName ? ` · ${forward.vpsHostName}` : ''}</span></td>
                   <td data-label="入口地址"><button type="button" className="console-address-button" disabled={!entry} title={formatInAddress(entry, forward.inPort)} onClick={() => showAddressModal(entry, forward.inPort, '入口端口')}>{formatInAddress(entry, forward.inPort) || UNASSIGNED_ENTRY_ADDRESS}</button><span className="console-table-secondary">{forward.tunnelName}</span></td>
-                  <td data-label="目标地址"><button type="button" className="console-address-button" title={forward.remoteAddr} onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}>{formatRemoteAddress(forward.remoteAddr)}</button>{(forward.proxyProtocol === 1 || forward.proxyProtocol === 2) && <span className="console-table-secondary">{proxyProtocolLabel(forward.proxyProtocol)} · TCP</span>}</td>
+                  <td data-label="目标地址"><button type="button" className="console-address-button" title={forward.remoteAddr} onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}>{formatRemoteAddress(forward.remoteAddr)}</button>{(forward.proxyProtocol === 1 || forward.proxyProtocol === 2 || forward.proxyProtocol === 3) && <span className="console-table-secondary">{proxyProtocolLabel(forward.proxyProtocol)} · TCP</span>}</td>
                   <td data-label="状态"><div className="flex items-center gap-2"><span className={`console-status-dot status-${status.color}`}/><span>{status.text}</span></div>{forward.syncError && <span className="console-table-secondary text-warning" title={forward.syncError}>{forward.syncError}</span>}</td>
                   <td data-label="流量" className="whitespace-nowrap"><span>↑ {formatFlow(forward.outFlow || 0)}</span><span className="console-table-secondary">↓ {formatFlow(forward.inFlow || 0)}</span></td>
                   <td data-label="负载策略">{getStrategyDisplay(forward.strategy).text}{forward.interfaceName && <span className="console-table-secondary" title={forward.interfaceName}>{forward.interfaceName}</span>}</td>
@@ -2017,6 +2017,7 @@ export default function ForwardPage() {
                     <SelectItem key="0">关闭</SelectItem>
                     <SelectItem key="1">PROXY v1</SelectItem>
                     <SelectItem key="2">PROXY v2</SelectItem>
+                    <SelectItem key="3">PROXY v2 · 来源兼容</SelectItem>
                   </Select>
                 </div>
               </div>
@@ -2245,7 +2246,8 @@ export default function ForwardPage() {
                           variant="bordered"
                         >
                           <SelectItem key="1">PROXY v1 · 文本格式</SelectItem>
-                          <SelectItem key="2">PROXY v2 · 二进制格式</SelectItem>
+                          <SelectItem key="2">PROXY v2 · 记录入口</SelectItem>
+                          <SelectItem key="3">PROXY v2 · 来源兼容</SelectItem>
                         </Select>
                       )}
                     </div>

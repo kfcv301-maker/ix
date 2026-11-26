@@ -462,15 +462,13 @@ public class CheckGostConfigAsync {
      * from the two batch-loaded maps above, avoiding a per-forward SQL query.
      */
     private boolean canRestoreForward(User owner, UserTunnel userTunnel, long now) {
-        if (owner == null || !Objects.equals(owner.getStatus(), 1)
-                || (owner.getExpTime() != null && owner.getExpTime() <= now)) {
+        if (owner == null || !Objects.equals(owner.getStatus(), 1)) {
             return false;
         }
         if (Objects.equals(owner.getRoleId(), 0)) {
             return true;
         }
-        return hasRemainingTraffic(owner.getFlow(), owner.getInFlow(), owner.getOutFlow())
-                && userTunnel != null && Objects.equals(userTunnel.getStatus(), 1)
+        return userTunnel != null && Objects.equals(userTunnel.getStatus(), 1)
                 && (userTunnel.getExpTime() == null || userTunnel.getExpTime() > now)
                 && hasRemainingTraffic(userTunnel.getFlow(), userTunnel.getInFlow(), userTunnel.getOutFlow());
     }

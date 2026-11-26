@@ -237,9 +237,6 @@ class FlowAccountingServiceTest {
         context.setOwnerId(3L);
         context.setOwnerRoleId(1);
         context.setOwnerStatus(1);
-        context.setOwnerFlow(10L);
-        context.setOwnerInFlow(0L);
-        context.setOwnerOutFlow(0L);
         context.setUserTunnelId(9);
         context.setUserTunnelUserId(3);
         context.setUserTunnelTunnelId(42);

@@ -80,6 +80,27 @@ func metadataForProxyTest(version int) metadata {
 	return metadata{proxyProtocol: version, readTimeout: time.Second}
 }
 
+func TestForwardProxyProtocolV2SourceOnlyHeader(t *testing.T) {
+	for _, tc := range []struct{ source, destination string }{
+		{"198.51.100.27", "0.0.0.0:0"},
+		{"2001:db8::27", "[::]:0"},
+	} {
+		h := &forwardHandler{md: metadataForProxyTest(proxyProtocolV2SourceOnly)}
+		client, target := proxyTCPClient(tc.source, tc.source), &proxyTestConn{}
+		if err := h.writeProxyProtocol(context.Background(), "tcp", client, target); err != nil {
+			t.Fatal(err)
+		}
+		header, err := proxyproto.Read(bufio.NewReader(bytes.NewReader(target.Bytes())))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Version != 2 || header.Command != proxyproto.PROXY ||
+			header.SourceAddr.String() != client.RemoteAddr().String() || header.DestinationAddr.String() != tc.destination {
+			t.Fatalf("unexpected header: %+v", header)
+		}
+	}
+}
+
 func TestProxyProtocolV2DestinationBehindNAT(t *testing.T) {
 	public := netip.MustParseAddr("203.0.113.40")
 	for _, tc := range []struct {
@@ -170,7 +191,7 @@ func TestForwardProxyProtocolFailedHeaderClosesBeforePayload(t *testing.T) {
 }
 
 func TestForwardProxyProtocolRejectsUnsupportedVersion(t *testing.T) {
-	for _, version := range []int{-1, 3, 256} {
+	for _, version := range []int{-1, 4, 256} {
 		if err := NewHandler().Init(xmetadata.NewMetadata(map[string]any{"proxyProtocol": version})); err == nil {
 			t.Fatalf("accepted unsupported version %d", version)
 		}

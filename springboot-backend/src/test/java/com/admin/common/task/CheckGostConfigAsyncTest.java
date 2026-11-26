@@ -217,14 +217,12 @@ class CheckGostConfigAsyncTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missingOwner", "disabledOwner", "expiredOwner", "ownerQuota", "missingGrant",
+    @ValueSource(strings = {"missingOwner", "disabledOwner", "missingGrant",
             "disabledGrant", "expiredGrant", "grantQuota", "pausedForward", "disabledTunnel"})
     void neverResurrectsIneligibleForwards(String reason) {
         switch (reason) {
             case "missingOwner" -> when(users.list(any(QueryWrapper.class))).thenReturn(List.of());
             case "disabledOwner" -> owner.setStatus(0);
-            case "expiredOwner" -> owner.setExpTime(System.currentTimeMillis() - 1);
-            case "ownerQuota" -> owner.setInFlow(10L * 1024 * 1024 * 1024);
             case "missingGrant" -> when(grants.list(any(QueryWrapper.class))).thenReturn(List.of());
             case "disabledGrant" -> grant.setStatus(0);
             case "expiredGrant" -> grant.setExpTime(System.currentTimeMillis() - 1);
@@ -236,6 +234,15 @@ class CheckGostConfigAsyncTest {
         try (var socket = socket()) { reconcile(inventory("12_7_9_tcp")); }
         assertTrue(commands.isEmpty());
         verifyNoInteractions(aliases, policies);
+    }
+
+    @Test void ignoresLegacyAccountLimitsWhenTheTunnelGrantIsValid() {
+        owner.setExpTime(1L);
+        owner.setFlow(0L);
+        owner.setNum(0);
+        try (var socket = socket()) { reconcile(inventory("12_7_9_udp")); }
+        assertEquals(List.of("AddService"), commands);
+        assertEquals(List.of("12_7_9_tcp"), createdServices);
     }
 
     @Test void incompleteServicesInventoryIsNotAssumedEmpty() {

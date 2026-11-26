@@ -22,10 +22,6 @@ public class FlowAccountingContext {
     private Long ownerId;
     private Integer ownerRoleId;
     private Integer ownerStatus;
-    private Long ownerExpTime;
-    private Long ownerFlow;
-    private Long ownerInFlow;
-    private Long ownerOutFlow;
 
     private Integer userTunnelId;
     /** Original Agent ID, including a validated alias of an archived grant. */

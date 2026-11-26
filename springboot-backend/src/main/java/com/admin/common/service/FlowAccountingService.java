@@ -125,8 +125,8 @@ public class FlowAccountingService {
         // the compensation work or make the agent wait on a node command.
         int queuedPauseTasks = 0;
         if (!Objects.equals(context.getOwnerRoleId(), 0)) {
-            if (shouldProbeOwnerLimit(context, delta, now)) {
-                queuedPauseTasks += forwardPauseTaskMapper.enqueueBlockedUserForwards(context.getOwnerId(), now, BYTES_TO_GB);
+            if (!Objects.equals(context.getOwnerStatus(), 1)) {
+                queuedPauseTasks += forwardPauseTaskMapper.enqueueBlockedUserForwards(context.getOwnerId(), now);
             }
             if (hasValidUserTunnel && shouldProbeUserTunnelLimit(context, delta, now)) {
                 queuedPauseTasks += forwardPauseTaskMapper.enqueueBlockedUserTunnelForwards(context.getOwnerId(), context.getUserTunnelId(), now,
@@ -164,12 +164,6 @@ public class FlowAccountingService {
         return Objects.equals(status, ForwardStatus.PAUSED)
                 && context.getFlowGraceUntil() != null
                 && context.getFlowGraceUntil() >= now;
-    }
-
-    private boolean shouldProbeOwnerLimit(FlowAccountingContext context, TrafficDelta delta, long now) {
-        return !Objects.equals(context.getOwnerStatus(), 1)
-                || isExpired(context.getOwnerExpTime(), now)
-                || isNearQuota(context.getOwnerFlow(), context.getOwnerInFlow(), context.getOwnerOutFlow(), delta);
     }
 
     private boolean shouldProbeUserTunnelLimit(FlowAccountingContext context, TrafficDelta delta, long now) {

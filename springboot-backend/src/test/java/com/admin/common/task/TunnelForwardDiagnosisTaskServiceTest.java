@@ -231,8 +231,8 @@ class TunnelForwardDiagnosisTaskServiceTest {
         verify(forwards, never()).diagnoseForwardForSystem(any(Forward.class), any(BooleanSupplier.class));
     }
 
-    @Test void expiredAccountStopsAllRemainingProbes() {
-        start(21); user.setExpTime(now.get()); coordinators.remove().run();
+    @Test void disabledAccountStopsAllRemainingProbes() {
+        start(21); user.setStatus(0); coordinators.remove().run();
         assertEquals("failed", snapshot().get("status"));
         assertEquals(21, snapshot().get("skippedForwards"));
         verify(forwards, never()).diagnoseForwardForSystem(any(Forward.class), any(BooleanSupplier.class));
