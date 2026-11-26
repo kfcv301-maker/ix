@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -77,6 +78,42 @@ func TestForwardProxyProtocolHeaderAddressesAndVersions(t *testing.T) {
 
 func metadataForProxyTest(version int) metadata {
 	return metadata{proxyProtocol: version, readTimeout: time.Second}
+}
+
+func TestProxyProtocolV2DestinationBehindNAT(t *testing.T) {
+	public := netip.MustParseAddr("203.0.113.40")
+	for _, tc := range []struct {
+		name, source, local, want string
+		configured                netip.Addr
+	}{
+		{"cloud NAT", "198.51.100.27", "172.16.1.168", "203.0.113.40", public},
+		{"shared address NAT", "198.51.100.27", "100.64.1.2", "203.0.113.40", public},
+		{"direct public", "198.51.100.27", "192.0.2.80", "192.0.2.80", public},
+		{"private path", "172.16.1.5", "172.16.1.168", "172.16.1.168", public},
+		{"IPv6", "2001:db8::27", "2001:db8:1::80", "2001:db8:1::80", public},
+		{"unknown public address", "198.51.100.27", "172.16.1.168", "172.16.1.168", netip.Addr{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := proxyTCPClient(tc.source, tc.local)
+			src, dst := client.src.(*net.TCPAddr), client.dst.(*net.TCPAddr)
+			header := proxyproto.HeaderProxyFromAddrs(2, src, proxyV2Destination(src, dst, tc.configured))
+			var wire bytes.Buffer
+			if _, err := header.WriteTo(&wire); err != nil {
+				t.Fatal(err)
+			}
+			got, err := proxyproto.Read(bufio.NewReader(&wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := (&net.TCPAddr{IP: net.ParseIP(tc.want), Port: dst.Port}).String()
+			if got.SourceAddr.String() != src.String() || got.DestinationAddr.String() != want {
+				t.Fatalf("header source/destination = %s/%s, want %s/%s", got.SourceAddr, got.DestinationAddr, src, want)
+			}
+			if dst.IP.String() != tc.local {
+				t.Fatalf("changed socket address to %s", dst)
+			}
+		})
+	}
 }
 
 func TestForwardProxyProtocolDisabledAndUDPDoNotWrite(t *testing.T) {

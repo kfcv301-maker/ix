@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,6 +44,48 @@ func receive(t *testing.T, ch <-chan DDNS) DDNS {
 	case <-time.After(2 * time.Second):
 		t.Fatal("DDNS worker did not apply configuration")
 		return DDNS{}
+	}
+}
+
+func TestProxyProtocolIngressAddressFollowsAuthenticatedConfiguration(t *testing.T) {
+	var mu sync.Mutex
+	var status int
+	var response Config
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer node-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	m := testManager(t)
+	m.endpoint = server.URL
+	activeManager.Store(m)
+	for _, tc := range []struct {
+		status        int
+		address, want string
+	}{
+		{http.StatusOK, "203.0.113.40", "203.0.113.40"},
+		{http.StatusServiceUnavailable, "", "203.0.113.40"},
+		{http.StatusOK, "203.0.113.41", "203.0.113.41"},
+		{http.StatusOK, "shared.example.invalid", ""},
+		{http.StatusOK, "172.16.1.168", ""},
+		{http.StatusOK, "100.64.1.1", ""},
+		{http.StatusOK, "203.0.113.42", "203.0.113.42"},
+		{http.StatusUnauthorized, "", ""},
+	} {
+		mu.Lock()
+		status, response = tc.status, Config{SchemaVersion: 1, ProxyProtocolIngressAddress: tc.address}
+		mu.Unlock()
+		m.Refresh()
+		want, _ := netip.ParseAddr(tc.want)
+		if got := ProxyProtocolIngressIPv4(); got != want {
+			t.Fatalf("status %d, configured %q: got %s, want %s", tc.status, tc.address, got, want)
+		}
 	}
 }
 
