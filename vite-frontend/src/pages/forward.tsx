@@ -49,6 +49,7 @@ import {
   getVpsHosts
 } from "@/api";
 import { JwtUtil } from "@/utils/jwt";
+import { CREATE_FORWARD_TUNNEL, forwardPollDelay, forwardStatusDisplay } from "@/utils/forward-workflow";
 import { assignedEntryAddress, UNASSIGNED_ENTRY_ADDRESS, type EntryAddressMode } from '@/utils/entry-address';
 import { useTunnelDiagnosis } from '@/hooks/use-tunnel-diagnosis';
 import { diagnosisProgressText, TCP_DIAGNOSIS_NOTICE } from '@/utils/tunnel-diagnosis';
@@ -177,9 +178,13 @@ export default function ForwardPage() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [forwards, setForwards] = useState<Forward[]>([]);
+  const [forwardReadError, setForwardReadError] = useState(false);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
+  const [tunnelReadError, setTunnelReadError] = useState(false);
   const [vpsHosts, setVpsHosts] = useState<VpsHost[]>([]);
-  const handledVpsLaunchRef = useRef<string | null>(null);
+  const handledLaunchRef = useRef<string | null>(null);
+  const fullReadSequence = useRef(0);
+  const activeFullRead = useRef(false);
   
   // 检测是否为移动端
   const [isMobile, setIsMobile] = useState(false);
@@ -395,14 +400,52 @@ export default function ForwardPage() {
     loadData();
   }, []);
 
-  // Durable node operations continue after the request returns. Refresh only
-  // while a forward is in that transient state so the card can move from
-  // “同步中/部分失败” to its confirmed final status without a manual reload.
+  const pendingCount = forwards.filter(forward => forward.status === 2 || forward.status === 3).length;
+  const hasPending = pendingCount > 0;
+
   useEffect(() => {
-    if (!forwards.some(forward => forward.status === 2 || forward.status === 3)) return;
-    const timer = window.setTimeout(() => loadData(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [forwards]);
+    if (!hasPending) return;
+    let disposed = false;
+    let inFlight = false;
+    let timer: number | undefined;
+    const started = Date.now();
+    const schedule = () => {
+      if (!disposed && document.visibilityState === 'visible') {
+        timer = window.setTimeout(refresh, forwardPollDelay(Date.now() - started));
+      }
+    };
+    const refresh = async () => {
+      if (disposed || inFlight || document.visibilityState !== 'visible') return;
+      if (activeFullRead.current) { schedule(); return; }
+      inFlight = true;
+      const sequence = fullReadSequence.current;
+      try {
+        const response = await getForwardList();
+        if (disposed || fullReadSequence.current !== sequence) return;
+        const ok = response.code === 0 && Array.isArray(response.data);
+        setForwardReadError(!ok);
+        if (ok) {
+          setForwards(response.data.map((forward: Forward) => ({ ...forward, serviceRunning: forward.status === 1 })));
+        }
+      } catch {
+        if (!disposed && fullReadSequence.current === sequence) setForwardReadError(true);
+      } finally {
+        inFlight = false;
+        schedule();
+      }
+    };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasPending]);
 
   // 切换显示模式并保存到localStorage
   const handleViewModeChange = () => {
@@ -464,20 +507,24 @@ export default function ForwardPage() {
 
   // 加载所有数据
   const loadData = async (lod = true) => {
-    setLoading(lod);
+    const sequence = ++fullReadSequence.current;
+    activeFullRead.current = true;
+    if (lod) setLoading(true);
     try {
       const [forwardsRes, tunnelsRes, vpsHostsRes] = await Promise.all([
         getForwardList(),
         userTunnel(),
         getVpsHosts()
       ]);
+      if (sequence !== fullReadSequence.current) return;
       
-      if (forwardsRes.code === 0) {
-        const forwardsData = forwardsRes.data?.map((forward: any) => ({
+      if (forwardsRes.code === 0 && Array.isArray(forwardsRes.data)) {
+        const forwardsData = forwardsRes.data.map((forward: Forward) => ({
           ...forward,
           serviceRunning: forward.status === 1
-        })) || [];
+        }));
         setForwards(forwardsData);
+        setForwardReadError(false);
         
         // 初始化拖拽排序顺序
         if (viewMode === 'direct') {
@@ -525,12 +572,15 @@ export default function ForwardPage() {
           }
         }
       } else {
+        setForwardReadError(true);
         toast.error(forwardsRes.msg || '获取转发列表失败');
       }
       
-      if (tunnelsRes.code === 0) {
-        setTunnels(tunnelsRes.data || []);
+      if (tunnelsRes.code === 0 && Array.isArray(tunnelsRes.data)) {
+        setTunnels(tunnelsRes.data);
+        setTunnelReadError(false);
       } else {
+        setTunnelReadError(true);
         console.warn('获取隧道列表失败:', tunnelsRes.msg);
       }
 
@@ -540,10 +590,16 @@ export default function ForwardPage() {
         console.warn('获取 VPS 列表失败:', vpsHostsRes.msg);
       }
     } catch (error) {
+      if (sequence !== fullReadSequence.current) return;
+      setForwardReadError(true);
+      setTunnelReadError(true);
       console.error('加载数据失败:', error);
       toast.error('加载数据失败');
     } finally {
-      setLoading(false);
+      if (sequence === fullReadSequence.current) {
+        activeFullRead.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -638,11 +694,12 @@ export default function ForwardPage() {
   };
 
   // 新增转发
-  const handleAdd = (sourceHost?: VpsHost) => {
+  const handleAdd = (sourceHost?: VpsHost, requestedTunnel?: Tunnel) => {
+    const initialTunnel = requestedTunnel ?? (tunnels.length === 1 ? tunnels[0] : null);
     setIsEdit(false);
     setForm({
       name: '',
-      tunnelId: null,
+      tunnelId: initialTunnel ? Number(initialTunnel.id) : null,
       inPort: null,
       remoteAddr: sourceHost ? formatVpsTargetAddress(sourceHost) : '',
       vpsHostId: sourceHost?.id ?? null,
@@ -653,7 +710,7 @@ export default function ForwardPage() {
       strategy: 'fifo',
       proxyProtocol: 0
     });
-    setSelectedTunnel(null);
+    setSelectedTunnel(initialTunnel);
     setErrors({});
     setModalOpen(true);
   };
@@ -688,24 +745,33 @@ export default function ForwardPage() {
     setModalOpen(true);
   };
 
-  // The VPS page sends a concrete host ID instead of trusting browser state.
-  // The list endpoint is already permission-filtered, so only an operable host
-  // can open a pre-filled forwarding form for the current account.
+  // Resolve shortcuts through the current account's server-provided choices.
   useEffect(() => {
-    const requestedId = new URLSearchParams(location.search).get('vpsHostId');
-    if (!requestedId || handledVpsLaunchRef.current === requestedId || loading) return;
-    handledVpsLaunchRef.current = requestedId;
-    const host = vpsHosts.find((item) => String(item.id) === requestedId);
-    if (!host || !host.canOperate) {
-      toast.error('该 VPS 不存在或你没有使用权限');
-    } else {
-      handleAdd(host);
+    const search = new URLSearchParams(location.search);
+    const tunnelId = search.get(CREATE_FORWARD_TUNNEL);
+    const hostId = search.get('vpsHostId');
+    if (tunnelId === null && hostId === null) {
+      handledLaunchRef.current = null;
+      return;
     }
-    const remainingParams = new URLSearchParams(location.search);
-    remainingParams.delete('vpsHostId');
-    const remainingSearch = remainingParams.toString();
+    if (loading || tunnelReadError || handledLaunchRef.current === location.search) return;
+    handledLaunchRef.current = location.search;
+
+    if (tunnelId !== null) {
+      const tunnel = tunnels.find(item => String(item.id) === tunnelId);
+      if (tunnel) handleAdd(undefined, tunnel);
+      else toast.error('该隧道当前不可用于新建转发，请检查授权和状态。');
+    } else {
+      const host = vpsHosts.find(item => String(item.id) === hostId);
+      if (!host?.canOperate) toast.error('该 VPS 不存在或你没有使用权限。');
+      else if (tunnels.length > 0) handleAdd(host);
+      else toast.error('请先获得可用的隧道授权。');
+    }
+    search.delete(CREATE_FORWARD_TUNNEL);
+    search.delete('vpsHostId');
+    const remainingSearch = search.toString();
     navigate({ pathname: '/forward', search: remainingSearch ? `?${remainingSearch}` : '' }, { replace: true });
-  }, [loading, location.search, navigate, vpsHosts]);
+  }, [loading, location.search, navigate, tunnelReadError, tunnels, vpsHosts]);
 
   // 显示删除确认
   const handleDelete = (forward: Forward) => {
@@ -1253,24 +1319,6 @@ export default function ForwardPage() {
     }
   };
 
-  // 获取状态显示
-  const getStatusDisplay = (status: number, syncState?: Forward['syncState']) => {
-    switch (status) {
-      case 1:
-        return { color: 'success', text: '正常' };
-      case 0:
-        return { color: 'warning', text: '暂停' };
-      case -1:
-        return { color: 'danger', text: '异常' };
-      case 2:
-        return { color: syncState === 'partial' ? 'warning' : 'primary', text: syncState === 'partial' ? '部分失败，重试中' : '同步中' };
-      case 3:
-        return { color: syncState === 'partial' ? 'warning' : 'danger', text: syncState === 'partial' ? '删除部分失败，重试中' : '删除同步中' };
-      default:
-        return { color: 'default', text: '未知' };
-    }
-  };
-
   // 获取策略显示
   const getStrategyDisplay = (strategy: string) => {
     switch (strategy) {
@@ -1440,7 +1488,7 @@ export default function ForwardPage() {
 
   // 渲染转发卡片
   const renderForwardCard = (forward: Forward, listeners?: any) => {
-    const statusDisplay = getStatusDisplay(forward.status, forward.syncState);
+    const statusDisplay = forwardStatusDisplay(forward.status, forward.syncError);
     const strategyDisplay = getStrategyDisplay(forward.strategy);
     const entryAddress = getForwardEntryAddress(forward);
     
@@ -1571,7 +1619,7 @@ export default function ForwardPage() {
                     : `关联 VPS：${forward.vpsHostName || '已移除 VPS'}（历史记录）`
                   : '目标：手动填写'}
               </Chip>
-              {(forward.proxyProtocol === 1 || forward.proxyProtocol === 2) && (
+              {(forward.proxyProtocol === 1 || forward.proxyProtocol === 2 || forward.proxyProtocol === 3) && (
                 <Chip variant="flat" size="sm" className="max-w-full text-xs" color="warning" title="向目标传递真实客户端 IP，仅 TCP 生效">
                   {proxyProtocolLabel(forward.proxyProtocol)} · TCP
                 </Chip>
@@ -1669,6 +1717,25 @@ export default function ForwardPage() {
   const tablePageCount = Math.max(1, Math.ceil(visibleForwards.length / tablePageSize));
   const currentTablePage = Math.min(tablePage, tablePageCount);
   const pagedForwards = visibleForwards.slice((currentTablePage - 1) * tablePageSize, currentTablePage * tablePageSize);
+  const canAddForward = !tunnelReadError && tunnels.length > 0;
+  const emptyRules = (
+    <div className="console-filter-empty">
+      {forwardReadError ? <>
+        <strong>转发列表暂时无法读取</strong><p>请重试加载规则。</p>
+        <Button size="sm" variant="flat" onPress={() => void loadData()}>重新加载</Button>
+      </> : tunnelReadError ? <>
+        <strong>隧道列表暂时无法读取</strong><p>请重试加载，再选择要使用的隧道。</p>
+        <Button size="sm" variant="flat" onPress={() => void loadData()}>重新加载</Button>
+      </> : canAddForward ? <>
+        <strong>还没有转发规则</strong><p>选择隧道并填写目标地址，创建第一条转发。</p>
+        <Button size="sm" color="primary" onPress={() => handleAdd()}>创建第一条转发</Button>
+      </> : <>
+        <strong>暂无可用隧道</strong>
+        <p>{isAdministrator ? '先配置并启用一条隧道。' : '请先获取有效的隧道授权。'}</p>
+        <Button size="sm" variant="flat" onPress={() => navigate('/tunnel')}>查看隧道</Button>
+      </>}
+    </div>
+  );
 
   return (
     
@@ -1680,7 +1747,7 @@ export default function ForwardPage() {
             <p className="mt-1 text-sm text-default-500">
               {isAdministrator
                 ? '管理全部转发规则，查看入口、目标与运行状态。'
-                : '查看和管理自己的转发规则，使用已授权的隧道与 VPS。'}
+                : '使用已授权的隧道，管理自己的转发规则。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-3">
@@ -1722,6 +1789,7 @@ export default function ForwardPage() {
               variant="flat"
               color="default"
               onPress={handleImport}
+              isDisabled={!canAddForward}
             >
               导入
             </Button>
@@ -1744,6 +1812,7 @@ export default function ForwardPage() {
               color="primary"
               startContent={<ConsoleIcon name="plus" size={15}/>}
               onPress={() => handleAdd()}
+              isDisabled={!canAddForward}
              
             >
               新增转发
@@ -1753,6 +1822,13 @@ export default function ForwardPage() {
           </div>
         </div>
 
+        {(forwardReadError || tunnelReadError || hasPending) && forwards.length > 0 && (
+          <p className="mb-4 text-sm text-warning-700" role="status">
+            {forwardReadError ? '转发列表暂未更新。' : tunnelReadError
+              ? '暂时无法读取可用隧道。' : `${pendingCount} 条规则等待节点确认，无需重复提交。`}{' '}
+            <button type="button" className="underline" onClick={() => void loadData(false)}>刷新状态</button>
+          </p>
+        )}
 
 <ConsoleStats items={[
           { label: '全部规则', value: forwards.length, detail: '当前账户可管理的转发' },
@@ -1784,14 +1860,14 @@ export default function ForwardPage() {
         )}
 
         {/* 根据显示模式渲染不同内容 */}
-        {forwards.length > 0 && visibleForwards.length === 0 ? <ConsoleEmpty onClear={clearFilters}/> : viewMode === 'direct' && listPresentation === 'table' ? (
+        {forwards.length === 0 ? emptyRules : visibleForwards.length === 0 ? <ConsoleEmpty onClear={clearFilters}/> : viewMode === 'direct' && listPresentation === 'table' ? (
           <div className="console-table-panel">
             {!isAdministrator && userGroups.flatMap(group => group.tunnelGroups).length > 0 && <div className="flex flex-wrap gap-2 p-3 border-b border-divider">{userGroups.flatMap(group => group.tunnelGroups).map(group => <Button key={group.tunnelId} size="sm" variant="flat" onPress={() => handleDiagnoseTunnelForwards(group)}>{group.tunnelName} · 一键 PING</Button>)}</div>}
             <div className="console-table-scroll" tabIndex={0} role="region" aria-label="转发规则列表，可横向滚动">
               <table className="console-table"><thead><tr>
                 {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>流量</th><th>负载策略</th><th>操作</th>
               </tr></thead><tbody>{pagedForwards.map(forward => {
-                const status = getStatusDisplay(forward.status, forward.syncState);
+                const status = forwardStatusDisplay(forward.status, forward.syncError);
                 const entry = getForwardEntryAddress(forward);
                 return <tr key={forward.id}>
                   {bulkSelectionMode && <td><input type="checkbox" aria-label={`选择规则 ${forward.name}`} checked={bulkSelectedIds.has(forward.id)} disabled={bulkApplying || bulkModalOpen || operatingForwardIds.has(forward.id)} onChange={event => { const checked = event.target.checked; setBulkSelectedIds(previous => { const next = new Set(previous); if (checked) next.add(forward.id); else next.delete(forward.id); return next; }); }}/></td>}
@@ -1812,7 +1888,6 @@ export default function ForwardPage() {
                   </div></td>
                 </tr>;
               })}</tbody></table>
-              {visibleForwards.length === 0 && <div className="console-filter-empty"><strong>暂无转发规则</strong><p>点击“新增转发”，配置第一个入口和目标。</p></div>}
             </div>
             <div className="console-table-footer"><span>共 {visibleForwards.length} 条 · 第 {currentTablePage} / {tablePageCount} 页</span><div className="flex items-center gap-2"><select className="console-filter-select" aria-label="每页规则数量" value={tablePageSize} onChange={event => setTablePageSize(Number(event.target.value))}>{[20, 50, 100].map(size => <option value={size} key={size}>{size} 条 / 页</option>)}</select><button type="button" disabled={currentTablePage <= 1} onClick={() => setTablePage(currentTablePage - 1)}>上一页</button><button type="button" disabled={currentTablePage >= tablePageCount} onClick={() => setTablePage(currentTablePage + 1)}>下一页</button></div></div>
           </div>
@@ -1894,22 +1969,7 @@ export default function ForwardPage() {
               ))}
             </div>
           ) : (
-            /* 空状态 */
-            <Card className="shadow-sm border border-gray-200 dark:border-gray-700">
-              <CardBody className="text-center py-16">
-                <div className="flex flex-col items-center gap-4">
-                  <div className="w-16 h-16 bg-default-100 rounded-full flex items-center justify-center">
-                    <svg className="w-8 h-8 text-default-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 9l4-4 4 4m0 6l-4 4-4-4" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-semibold text-foreground">暂无转发配置</h3>
-                    <p className="text-default-500 text-sm mt-1">还没有创建任何转发配置，点击上方按钮开始创建</p>
-                  </div>
-                </div>
-              </CardBody>
-            </Card>
+            emptyRules
           )
         ) : (
           /* 直接显示模式 */
@@ -1956,22 +2016,7 @@ export default function ForwardPage() {
               </DndContext>
             </>
           ) : (
-            /* 空状态 */
-            <Card className="shadow-sm border border-gray-200 dark:border-gray-700">
-              <CardBody className="text-center py-16">
-                <div className="flex flex-col items-center gap-4">
-                  <div className="w-16 h-16 bg-default-100 rounded-full flex items-center justify-center">
-                    <svg className="w-8 h-8 text-default-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 9l4-4 4 4m0 6l-4 4-4-4" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-semibold text-foreground">暂无转发配置</h3>
-                    <p className="text-default-500 text-sm mt-1">还没有创建任何转发配置，点击上方按钮开始创建</p>
-                  </div>
-                </div>
-              </CardBody>
-            </Card>
+            emptyRules
           )
         )}
 
@@ -2207,7 +2252,7 @@ export default function ForwardPage() {
                     
                     <Textarea
                       label={selectedVpsHost ? `目标地址 · ${selectedVpsHost.name}` : '目标地址'}
-                      placeholder="请输入远程地址，多个地址用换行分隔&#10;例如:&#10;192.168.1.100:8080&#10;example.com:3000"
+                      placeholder='填写 IP 或域名和端口，多个地址用换行分隔'
                       value={form.remoteAddr}
                       onChange={(e) => setForm(prev => ({ ...prev, remoteAddr: e.target.value }))}
                       isInvalid={!!errors.remoteAddr}
@@ -2216,7 +2261,7 @@ export default function ForwardPage() {
                       description={
                         selectedVpsHost
                           ? `已关联 ${selectedVpsHost.name}：填写该 VPS 上实际服务的 IP/域名和端口；支持多个地址（每行一个）。`
-                          : '格式: IP:端口 或 域名:端口，支持多个地址（每行一个）'
+                          : '格式为 IP:端口 或 域名:端口，IPv6 地址请加方括号。'
                       }
                       minRows={3}
                       maxRows={6}

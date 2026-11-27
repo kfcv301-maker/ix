@@ -10,6 +10,7 @@ import {
 } from '@/api/traffic-pools';
 import { ConsoleIcon } from '@/components/console-ui';
 import { JwtUtil } from '@/utils/jwt';
+import { newForwardPath } from '@/utils/forward-workflow';
 import './traffic-pools.css';
 
 const GB = 1_000_000_000;
@@ -305,10 +306,16 @@ export default function ManagedTrafficPoolPage() {
         {!current && <p className="pool-muted">正在加载服务器…</p>}
         {current && rows.length === 0 && <p className="pool-muted pool-empty">可以一次添加多台，面板会通过 SSH 自动安装。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
-          <p className="pool-alert">请在 <Link className="text-primary underline" to="/forward">转发管理</Link> 为这条隧道添加转发规则，端口检测通过后会自动加入解析。</p>}
+          <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
         {rows.map(server => {
           const state = states[server.status] ?? { label: '检查中', tone: 'warn' };
           const quota = server.providerQuota;
+          const probe = server.probe;
+          const recentProbe = server.status === 'healthy' && probe?.port ? probe : null;
+          const label = recentProbe?.result
+            ? `TCP ${recentProbe.port} · ${recentProbe.result === 'reachable' ? '可达' : tcpStates[recentProbe.result] ?? '未知'}`
+            : state.label;
+          const tone = recentProbe?.result && recentProbe.result !== 'reachable' ? 'warn' : state.tone;
           return <article className="pool-server-record" key={server.id}><div className="pool-node pool-managed-node">
             <div className="min-w-0">
               {server.name && server.name !== '池节点 ' + server.ip && <strong className="block break-all">{server.name}</strong>}
@@ -322,7 +329,7 @@ export default function ManagedTrafficPoolPage() {
             </div>
             <div className="pool-row-actions pool-server-actions justify-end">
               {server.published != null && <span className="pool-muted">{server.published ? '已加入解析' : '未加入解析'}</span>}
-              <span className={'pool-pill ' + state.tone}>{server.status === 'healthy' ? '入口健康' : state.label}</span>
+              <span className={'pool-pill ' + tone}>{label}</span>
               {server.port != null && server.status !== 'installing' && <Button size="sm" variant="light"
                 onPress={() => openServers(pool, server, server.status === 'failed' ? 'retry' : 'address')}>
                 {server.status === 'failed' ? '重试' : '更换 IP'}</Button>}

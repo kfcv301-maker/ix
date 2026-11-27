@@ -1,5 +1,5 @@
 import { ConsoleSearch, ConsoleStats, ConsoleEmpty } from '@/components/console-ui';
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
@@ -32,6 +32,7 @@ import { diagnosisProgressText, TCP_DIAGNOSIS_NOTICE } from '@/utils/tunnel-diag
 import { proxyProtocolDiagnosisNotice } from '@/utils/forward-proxy-protocol';
 import { assignedEntryAddress, UNASSIGNED_ENTRY_ADDRESS, type EntryAddressMode } from '@/utils/entry-address';
 import { JwtUtil } from '@/utils/jwt';
+import { newForwardPath } from '@/utils/forward-workflow';
 
 interface Tunnel {
   id: number;
@@ -118,6 +119,9 @@ interface DiagnosisResult {
 export default function TunnelPage() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
+  const [tunnelLoadError, setTunnelLoadError] = useState(false);
+  const [nodeLoadError, setNodeLoadError] = useState(false);
+  const loadSequence = useRef(0);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
   const [tunnelSearch, setTunnelSearch] = useState('');
   const [tunnelTypeFilter, setTunnelTypeFilter] = useState('all');
@@ -181,37 +185,26 @@ export default function TunnelPage() {
 
   // 加载所有数据
   const loadData = async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
-    try {
-      const [tunnelsRes, nodesRes] = await Promise.all([
-        getTunnelList(),
-        getTunnelNodes().catch(() => null).then(async result => {
-          if (result?.code === 0) {
-            setNodeDetailsAvailable(true);
-            return result;
-          }
-          setNodeDetailsAvailable(false);
-          return getNodeList();
-        })
-      ]);
-      
-      if (tunnelsRes.code === 0) {
-        setTunnels(tunnelsRes.data || []);
-      } else {
-        toast.error(tunnelsRes.msg || '获取隧道列表失败');
-      }
-      
-      if (nodesRes.code === 0) {
-        setNodes(nodesRes.data || []);
-      } else {
-        console.warn('获取节点列表失败:', nodesRes.msg);
-      }
-    } catch (error) {
-      console.error('加载数据失败:', error);
-      toast.error('加载数据失败');
-    } finally {
-      setLoading(false);
-    }
+    const [tunnelsRes, nodesRes] = await Promise.allSettled([
+      getTunnelList(),
+      getTunnelNodes().catch(() => null).then(async result => {
+        if (result?.code === 0 && Array.isArray(result.data)) return { result, detailed: true };
+        return { result: await getNodeList(), detailed: false };
+      }),
+    ]);
+    if (sequence !== loadSequence.current) return;
+    const tunnelList = tunnelsRes.status === 'fulfilled' && tunnelsRes.value.code === 0
+      ? tunnelsRes.value.data : null;
+    const nodeResponse = nodesRes.status === 'fulfilled' ? nodesRes.value : null;
+    const nodeList = nodeResponse?.result.code === 0 ? nodeResponse.result.data : null;
+    setTunnelLoadError(!Array.isArray(tunnelList));
+    setNodeLoadError(!Array.isArray(nodeList));
+    if (Array.isArray(tunnelList)) setTunnels(tunnelList);
+    if (Array.isArray(nodeList)) setNodes(nodeList);
+    setNodeDetailsAvailable(nodeResponse?.detailed === true && Array.isArray(nodeList));
+    setLoading(false);
   };
 
   // 表单验证
@@ -683,7 +676,7 @@ export default function TunnelPage() {
               variant="flat"
               color="primary"
               onPress={handleAdd}
-              isDisabled={onlineEntryNodes.length === 0}
+              isDisabled={nodeLoadError || onlineEntryNodes.length === 0}
              
             >
               + 新增隧道
@@ -691,7 +684,13 @@ export default function TunnelPage() {
      
         </div>
 
-        {onlineEntryNodes.length === 0 && (
+        {(tunnelLoadError || nodeLoadError) && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 text-sm text-warning-700" role="alert">
+            {tunnelLoadError ? '隧道列表暂时无法读取。' : '暂时无法读取可选入口节点。'}
+            <Button size="sm" variant="flat" onPress={() => void loadData()}>重新加载</Button>
+          </div>
+        )}
+        {!nodeLoadError && onlineEntryNodes.length === 0 && (
           <div className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800 dark:border-warning-500/30 dark:bg-warning-500/10 dark:text-warning-200">
             <span>{manageableNodes.length === 0 ? '先新增并安装节点，节点上线后即可创建隧道。' : '当前没有可选的入口节点。请检查节点在线状态和流量额度。'}</span>
             <Button size="sm" variant="flat" color="warning" onPress={() => navigate('/node')}>前往节点监控</Button>
@@ -796,6 +795,10 @@ export default function TunnelPage() {
                     </div>
                     
                     <div className="grid grid-cols-2 gap-1.5 mt-3">
+                      {tunnel.status === 1 && <Button size="sm" variant="flat" color="primary"
+                        className="min-h-8" onPress={() => navigate(newForwardPath(tunnel.id))}>
+                        新建转发
+                      </Button>}
                       {canManageTunnel(tunnel) && <Button
                         size="sm"
                         variant="flat"
@@ -886,8 +889,8 @@ export default function TunnelPage() {
                   </svg>
                 </div>
                 <div>
-                  <h3 className="text-lg font-semibold text-foreground">暂无隧道配置</h3>
-                  <p className="text-default-500 text-sm mt-1">还没有创建任何隧道配置，点击上方按钮开始创建</p>
+                  <h3 className="text-lg font-semibold text-foreground">{tunnelLoadError ? '隧道列表待刷新' : '暂无可用隧道'}</h3>
+                  {!tunnelLoadError && <p className="text-default-500 text-sm mt-1">可使用已分配的隧道，或在有可选入口时创建隧道。</p>}
                 </div>
               </div>
             </CardBody>

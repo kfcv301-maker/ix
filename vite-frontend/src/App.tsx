@@ -1,4 +1,4 @@
-import { Route, Routes, useNavigate, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useNavigate, useLocation } from "react-router-dom";
 import { lazy, Suspense, useEffect } from "react";
 
 import IndexPage from "@/pages/index";
@@ -6,7 +6,7 @@ import IndexPage from "@/pages/index";
 import AdminLayout from "@/layouts/admin";
 import { PageErrorBoundary } from "@/components/page-error-boundary";
 
-import { isLoggedIn } from "@/utils/auth";
+import { isAdmin, isLoggedIn } from "@/utils/auth";
 import { siteConfig } from "@/config/site";
 
 const VpsPage = lazy(() => import("@/pages/vps"));
@@ -28,7 +28,11 @@ const PageFallback = () => (
 );
 
 // 简化的路由保护组件 - 使用 React Router 导航避免循环
-const ProtectedRoute = ({ children, skipLayout = false }: { children: React.ReactNode, useSimpleLayout?: boolean, skipLayout?: boolean }) => {
+const ProtectedRoute = ({ children, skipLayout = false, adminOnly = false }: {
+  children: React.ReactNode;
+  skipLayout?: boolean;
+  adminOnly?: boolean;
+}) => {
   const authenticated = isLoggedIn();
   const navigate = useNavigate();
   
@@ -46,6 +50,8 @@ const ProtectedRoute = ({ children, skipLayout = false }: { children: React.Reac
       </div>
     );
   }
+
+  if (adminOnly && !isAdmin()) return <Navigate to="/dashboard" replace />;
 
   // 如果跳过布局，直接返回子组件
   if (skipLayout) {
@@ -113,8 +119,8 @@ function App() {
   return (
     <PageErrorBoundary key={location.pathname}>
     <Routes>
-      <Route path="/traffic-pools" element={<ProtectedRoute><Suspense fallback={<PageFallback />}><ManagedTrafficPoolPage /></Suspense></ProtectedRoute>}/>
-      <Route path="/traffic-pools/legacy" element={<ProtectedRoute><Suspense fallback={<PageFallback />}><TrafficPoolsPage /></Suspense></ProtectedRoute>}/>
+      <Route path="/traffic-pools" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ManagedTrafficPoolPage /></Suspense></ProtectedRoute>}/>
+      <Route path="/traffic-pools/legacy" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><TrafficPoolsPage /></Suspense></ProtectedRoute>}/>
       <Route path="/" element={<LoginRoute />} />
       <Route 
         path="/change-password" 
@@ -169,7 +175,7 @@ function App() {
       <Route 
         path="/user" 
         element={
-          <ProtectedRoute useSimpleLayout={true}>
+          <ProtectedRoute adminOnly>
             <Suspense fallback={<PageFallback />}><UserPage /></Suspense>
           </ProtectedRoute>
         } 
@@ -185,7 +191,7 @@ function App() {
       <Route 
         path="/limit" 
         element={
-          <ProtectedRoute useSimpleLayout={true}>
+          <ProtectedRoute adminOnly>
             <Suspense fallback={<PageFallback />}><LimitPage /></Suspense>
           </ProtectedRoute>
         } 
@@ -193,7 +199,7 @@ function App() {
       <Route 
         path="/config" 
         element={
-          <ProtectedRoute useSimpleLayout={true}>
+          <ProtectedRoute adminOnly>
             <Suspense fallback={<PageFallback />}><ConfigPage /></Suspense>
           </ProtectedRoute>
         } 
@@ -202,6 +208,7 @@ function App() {
         path="/settings" 
         element={<SettingsRoute />}
       />
+      <Route path="*" element={<Navigate to={isLoggedIn() ? '/dashboard' : '/'} replace />} />
     </Routes>
     </PageErrorBoundary>
   );
