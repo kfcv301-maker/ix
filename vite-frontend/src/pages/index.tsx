@@ -1,12 +1,13 @@
 import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import { isWebViewFunc } from '@/utils/panel';
 import { siteConfig, getCachedConfig } from '@/config/site';
 import { login, LoginData, checkCaptcha } from "@/api";
+import { getRegistrationStatus } from "@/api/commerce";
 import "@/utils/tac.css";
 import "@/utils/tac.min.js";
 import bgImage from "@/images/bg.jpg";
@@ -51,6 +52,7 @@ export default function IndexPage() {
   const [appName, setAppName] = useState(siteConfig.name);
   const [errors, setErrors] = useState<Partial<LoginForm>>({});
   const [showCaptcha, setShowCaptcha] = useState(false);
+  const [registrationAvailable, setRegistrationAvailable] = useState(false);
   const navigate = useNavigate();
   const tacInstanceRef = useRef<any>(null);
   const captchaContainerRef = useRef<HTMLDivElement>(null);
@@ -79,6 +81,11 @@ export default function IndexPage() {
   // 检测是否在WebView中运行
   useEffect(() => {
     setIsWebView(isWebViewFunc());
+    let active = true;
+    void getRegistrationStatus().then(result => {
+      if (active) setRegistrationAvailable(result.code === 0 && result.data?.enabled === true);
+    });
+    return () => { active = false; };
   }, []);
   // 验证表单
   const validateForm = (): boolean => {
@@ -324,7 +331,7 @@ export default function IndexPage() {
                   >
                     {loading ? (showCaptcha ? "验证中..." : "登录中...") : "登录控制台"}
                   </Button>
-                  <p className="login-form-note"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg> 使用管理员分配的账号登录</p>
+                  {registrationAvailable && <Link to="/register" className="login-form-note justify-center text-primary hover:underline">注册账号</Link>}
               </form>
             </div>
           </section>

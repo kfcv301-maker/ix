@@ -49,6 +49,7 @@ import {
   getVpsHosts
 } from "@/api";
 import { JwtUtil } from "@/utils/jwt";
+import { isSelfRegisteredCustomer } from "@/utils/auth";
 import { CREATE_FORWARD_TUNNEL, forwardPollDelay, forwardStatusDisplay } from "@/utils/forward-workflow";
 import { assignedEntryAddress, UNASSIGNED_ENTRY_ADDRESS, type EntryAddressMode } from '@/utils/entry-address';
 import { useTunnelDiagnosis } from '@/hooks/use-tunnel-diagnosis';
@@ -307,6 +308,7 @@ export default function ForwardPage() {
   const bulkBusyRef = useRef(false);
 
   const isAdministrator = JwtUtil.getRoleIdFromToken() === 0;
+  const customer = isSelfRegisteredCustomer();
   useEffect(() => {
     const userId = JwtUtil.getUserIdFromToken();
     const visibleIds = new Set(forwards.filter(forward =>
@@ -514,7 +516,7 @@ export default function ForwardPage() {
       const [forwardsRes, tunnelsRes, vpsHostsRes] = await Promise.all([
         getForwardList(),
         userTunnel(),
-        getVpsHosts()
+        customer ? Promise.resolve({ code: 0, data: [], msg: '' }) : getVpsHosts()
       ]);
       if (sequence !== fullReadSequence.current) return;
       
@@ -2140,7 +2142,7 @@ export default function ForwardPage() {
                       variant="bordered"
                     />
                     
-                    <Select
+                    {!customer && <Select
                       label="关联托管 VPS（可选）"
                       placeholder="选择目标服务所在的 VPS"
                       selectedKeys={form.vpsHostId !== null ? [String(form.vpsHostId)] : ['0']}
@@ -2183,7 +2185,7 @@ export default function ForwardPage() {
                           {host.id === 0 ? host.name : <>{host.name} · {vpsOriginLabel(host.origin)}{host.host ? ` · ${host.host}` : ''}</>}
                         </SelectItem>
                       ))}
-                    </Select>
+                    </Select>}
 
                     <Select
                       label={isAdministrator ? '选择隧道' : '选择已授权隧道'}
@@ -2252,7 +2254,7 @@ export default function ForwardPage() {
                     
                     <Textarea
                       label={selectedVpsHost ? `目标地址 · ${selectedVpsHost.name}` : '目标地址'}
-                      placeholder='填写 IP 或域名和端口，多个地址用换行分隔'
+                      placeholder={customer ? '填写公网 IP 和端口，每行一个' : '填写 IP 或域名和端口，每行一个'}
                       value={form.remoteAddr}
                       onChange={(e) => setForm(prev => ({ ...prev, remoteAddr: e.target.value }))}
                       isInvalid={!!errors.remoteAddr}
@@ -2261,7 +2263,7 @@ export default function ForwardPage() {
                       description={
                         selectedVpsHost
                           ? `已关联 ${selectedVpsHost.name}：填写该 VPS 上实际服务的 IP/域名和端口；支持多个地址（每行一个）。`
-                          : '格式为 IP:端口 或 域名:端口，IPv6 地址请加方括号。'
+                          : customer ? '支持公网 IPv4:端口 或 [IPv6]:端口。' : '格式为 IP:端口 或 域名:端口，IPv6 地址请加方括号。'
                       }
                       minRows={3}
                       maxRows={6}

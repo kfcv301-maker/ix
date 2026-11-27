@@ -2,6 +2,7 @@ package com.admin.service.impl;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
+import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.GostDto;
 import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeInstallCommandDto;
@@ -130,6 +131,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      */
     @Override
     public R createNode(NodeDto nodeDto) {
+        if (AccountAccess.isSelfRegistered(JwtUtil.getRoleIdFromToken())) {
+            return R.err(403, "自助注册账号不能创建节点");
+        }
         Node node = buildNewNode(nodeDto);
         if (!isAdministrator()) node.setOwnerUserId(currentUserId());
         R installSettings = applyInstallSettings(node, null, nodeDto.getTcpTuningProfile(),

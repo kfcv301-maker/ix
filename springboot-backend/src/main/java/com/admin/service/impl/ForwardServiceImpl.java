@@ -1,5 +1,6 @@
 package com.admin.service.impl;
 
+import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.ForwardDto;
 import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.ForwardWithTunnelDto;
@@ -11,6 +12,7 @@ import com.admin.common.service.UserIngressAddressService;
 import com.admin.common.task.ForwardSyncTaskService;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
+import com.admin.common.utils.PublicForwardTargets;
 import com.admin.common.utils.TcpPingDiagnosisParser;
 import com.admin.common.utils.WebSocketServer;
 import com.admin.common.utils.UserDiagnosisView;
@@ -111,6 +113,11 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         catch (IllegalArgumentException exception) { return R.err(exception.getMessage()); }
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
+        if (AccountAccess.isSelfRegistered(currentUser.getRoleId())) {
+            if (forwardDto.getVpsHostId() != null) return R.err(403, "自助注册账号不能关联 VPS");
+            try { forwardDto.setRemoteAddr(PublicForwardTargets.normalize(forwardDto.getRemoteAddr())); }
+            catch (IllegalArgumentException exception) { return R.err(exception.getMessage()); }
+        }
 
         R previous = forwardCreationService.findExisting(currentUser.getUserId(), forwardDto.getRequestId(), requestHash);
         if (previous != null) return previous;
@@ -236,6 +243,13 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             return R.err("转发正在删除或已删除");
         }
 
+        Long nextVpsHostId = resolveVpsHostId(forwardUpdateDto, existForward);
+        if (AccountAccess.isSelfRegistered(owner.getRoleId())) {
+            if (nextVpsHostId != null) return R.err(403, "自助注册账号不能关联 VPS");
+            try { forwardUpdateDto.setRemoteAddr(PublicForwardTargets.normalize(forwardUpdateDto.getRemoteAddr())); }
+            catch (IllegalArgumentException exception) { return R.err(exception.getMessage()); }
+        }
+
         // 3. 检查隧道是否存在和可用
         Tunnel tunnel = validateTunnel(forwardUpdateDto.getTunnelId());
         if (tunnel == null) {
@@ -257,7 +271,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             return R.err(permissionResult.getErrorMessage());
         }
 
-        Long nextVpsHostId = resolveVpsHostId(forwardUpdateDto, existForward);
         R vpsAccess = validateUpdatedForwardVpsHost(existForward, nextVpsHostId);
         if (vpsAccess.getCode() != 0) {
             return vpsAccess;
@@ -419,6 +432,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         Tunnel tunnel = tunnelService.getById(selected.getTunnelId());
         if (tunnel == null) return false;
         if (Objects.equals(user.getRoleId(), ADMIN_ROLE_ID)) return true;
+        if (AccountAccess.isSelfRegistered(user.getRoleId()) && !PublicForwardTargets.isValid(latest.getRemoteAddr())) return false;
         long now = System.currentTimeMillis();
         if (!Objects.equals(latest.getUserId(), requester.getUserId())
                 || !Objects.equals(tunnel.getStatus(), TUNNEL_STATUS_ACTIVE)
@@ -826,7 +840,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
         // A legacy assignment must never expose another user's private tunnel.
         if (tunnel.getOwnerUserId() != null
-                && !Objects.equals(tunnel.getOwnerUserId(), currentUser.getUserId().longValue())) {
+                && (AccountAccess.isSelfRegistered(currentUser.getRoleId())
+                    || !Objects.equals(tunnel.getOwnerUserId(), currentUser.getUserId().longValue()))) {
             return UserPermissionResult.error("你没有该隧道权限");
         }
 

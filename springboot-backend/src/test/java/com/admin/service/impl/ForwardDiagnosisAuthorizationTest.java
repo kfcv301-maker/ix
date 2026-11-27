@@ -88,6 +88,17 @@ class ForwardDiagnosisAuthorizationTest {
         wire.verifyNoInteractions();
     }
 
+    @Test void selfRegisteredAccountMayDiagnoseOnlySavedPublicTargets() {
+        user.setRoleId(2);
+        jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(2);
+        assertEquals(403, service.diagnoseForward(1L).getCode());
+        wire.verifyNoInteractions();
+
+        forward.setRemoteAddr("1.1.1.1:443,[2606:4700::1]:443");
+        assertEquals(0, service.diagnoseForward(1L).getCode());
+        wire.verify(() -> WebSocketServer.send_msg(eq(5L), any(), eq("TcpPing")), times(2));
+    }
+
     @Test void grantRevokedDuringFirstProbeStopsRemainingTargets() {
         wire.when(() -> WebSocketServer.send_msg(eq(5L), any(), eq("TcpPing"))).thenAnswer(call -> {
             grant.setStatus(0);

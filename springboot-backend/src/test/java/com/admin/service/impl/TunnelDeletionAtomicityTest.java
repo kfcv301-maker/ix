@@ -32,7 +32,9 @@ class TunnelDeletionAtomicityTest {
         ReflectionTestUtils.setField(service, "tunnelEntryDomainMapper", domains);
         ReflectionTestUtils.setField(service, "forwardService", mock(ForwardService.class));
         Tunnel tunnel = new Tunnel(); tunnel.setId(11L); tunnel.setOwnerUserId(7L);
-        doReturn(tunnel).when(service).getById(11L);
+        NodeDeletionMapper lifecycle = mock(NodeDeletionMapper.class);
+        ReflectionTestUtils.setField(service, "nodeDeletionMapper", lifecycle);
+        when(lifecycle.lockTunnel(11L)).thenReturn(tunnel);
         jwt = mockStatic(JwtUtil.class); browsers = mockStatic(WebSocketServer.class);
         jwt.when(JwtUtil::getUserIdFromToken).thenReturn(7);
         jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(1);
