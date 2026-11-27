@@ -753,7 +753,14 @@ export default function DashboardPage() {
         <div className="px-3 lg:px-6 py-2 lg:py-4">
          <ConsoleHeading title="仪表盘" description="查看流量使用情况、隧道授权与实时链路状态。"/>
          <div className="console-quick-links">
-           {[['forward','转发规则','查看入口与目标，管理转发状态'],['node','节点监控','查看在线状态、资源与实时流量'],['tunnel','隧道管理','配置入口、出口与连接协议']].map(([path,title,description]) => <button key={path} type="button" onClick={() => navigate('/'+path)}><ConsoleIcon name={path}/><span><strong>{title}</strong><small>{description}</small></span><ConsoleIcon name="arrow" size={15}/></button>)}
+           {[
+             ['forward', '转发规则', '查看入口与目标，管理转发状态'],
+             ['tunnel', isAdmin ? '隧道管理' : '我的隧道', isAdmin ? '配置入口和出口' : '查看授权并新建转发'],
+             ['node', '节点监控', '查看在线状态、资源与实时流量'],
+           ].map(([path, title, description]) =>
+             <button key={path} type="button" onClick={() => navigate('/' + path)}>
+               <ConsoleIcon name={path}/><span><strong>{title}</strong><small>{description}</small></span><ConsoleIcon name="arrow" size={15}/>
+             </button>)}
          </div>
 
          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default-200 bg-default-50 px-4 py-3">

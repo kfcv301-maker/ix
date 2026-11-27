@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Button } from "@heroui/button";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Input } from "@heroui/input";
@@ -115,7 +115,9 @@ function ProtocolPolicyFields({ tls, udp, admin, onTls, onUdp }: {
 export default function UserPage() {
   // 状态管理
   const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [userListError, setUserListError] = useState(false);
+  const userListSequence = useRef(0);
   const [searchInput, setSearchInput] = useState('');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [pagination, setPagination] = useState<PaginationType>({
@@ -237,6 +239,7 @@ export default function UserPage() {
 
   // 数据加载函数
   const loadUsers = async () => {
+    const sequence = ++userListSequence.current;
     setLoading(true);
     try {
       const response = await getAllUsers({
@@ -245,11 +248,13 @@ export default function UserPage() {
         keyword: searchKeyword
       });
       
-      if (response.code === 0) {
-        const data = response.data || {};
+      if (sequence !== userListSequence.current) return;
+      const data = response.data;
+      if (response.code === 0 && (Array.isArray(data) || Array.isArray(data?.records))) {
         // Accept the old array response during a rolling backend upgrade, but
         // use the paged shape as soon as the server supports it.
         const records = Array.isArray(data) ? data : (data.records || []);
+        setUserListError(false);
         setUsers(records);
         setPagination(previous => ({
           ...previous,
@@ -258,12 +263,12 @@ export default function UserPage() {
           total: Number(Array.isArray(data) ? records.length : data.total) || 0
         }));
       } else {
-        toast.error(response.msg || '获取用户列表失败');
+        setUserListError(true);
       }
-    } catch (error) {
-      toast.error('获取用户列表失败');
+    } catch {
+      if (sequence === userListSequence.current) setUserListError(true);
     } finally {
-      setLoading(false);
+      if (sequence === userListSequence.current) setLoading(false);
     }
   };
 
@@ -675,6 +680,11 @@ export default function UserPage() {
             <span className="text-default-600">正在加载...</span>
           </div>
         </div>
+      ) : userListError ? (
+        <div className="console-filter-empty" role="alert">
+          <strong>用户列表暂时无法读取</strong>
+          <Button size="sm" variant="flat" onPress={() => void loadUsers()}>重新加载</Button>
+        </div>
       ) : users.length === 0 ? (
         <Card className="shadow-sm border border-gray-200 dark:border-gray-700">
           <CardBody className="text-center py-16">
@@ -683,8 +693,8 @@ export default function UserPage() {
                 <UserIcon className="w-8 h-8 text-default-400" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold text-foreground">暂无用户数据</h3>
-                <p className="text-default-500 text-sm mt-1">还没有创建任何用户，点击上方按钮开始创建</p>
+                <h3 className="text-lg font-semibold text-foreground">{searchKeyword ? '没有匹配的用户' : '暂无用户'}</h3>
+                <p className="text-default-500 text-sm mt-1">{searchKeyword ? '试试其他用户名。' : '点击“新增”创建账号。'}</p>
               </div>
             </div>
           </CardBody>
