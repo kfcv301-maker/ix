@@ -32,6 +32,7 @@ import { diagnosisProgressText, TCP_DIAGNOSIS_NOTICE } from '@/utils/tunnel-diag
 import { proxyProtocolDiagnosisNotice } from '@/utils/forward-proxy-protocol';
 import { assignedEntryAddress, UNASSIGNED_ENTRY_ADDRESS, type EntryAddressMode } from '@/utils/entry-address';
 import { JwtUtil } from '@/utils/jwt';
+import { isSelfRegisteredCustomer } from '@/utils/auth';
 import { newForwardPath } from '@/utils/forward-workflow';
 
 interface Tunnel {
@@ -126,6 +127,7 @@ export default function TunnelPage() {
   const [tunnelSearch, setTunnelSearch] = useState('');
   const [tunnelTypeFilter, setTunnelTypeFilter] = useState('all');
   const isAdministrator = JwtUtil.getRoleIdFromToken() === 0;
+  const customer = isSelfRegisteredCustomer();
   const canManageTunnel = (tunnel: Tunnel) => isAdministrator || tunnel.canManage === true;
   const getTunnelEntryAddress = (tunnel: Tunnel) => assignedEntryAddress(tunnel, canManageTunnel(tunnel));
   const visibleTunnels = tunnels.filter(tunnel => (tunnelTypeFilter === 'all' || String(tunnel.type) === tunnelTypeFilter) && [tunnel.name, getTunnelEntryAddress(tunnel), canManageTunnel(tunnel) ? tunnel.outIp : '', tunnel.protocol].join(' ').toLowerCase().includes(tunnelSearch.trim().toLowerCase()));
@@ -189,7 +191,7 @@ export default function TunnelPage() {
     setLoading(true);
     const [tunnelsRes, nodesRes] = await Promise.allSettled([
       getTunnelList(),
-      getTunnelNodes().catch(() => null).then(async result => {
+      customer ? Promise.resolve({ result: { code: 0, data: [] }, detailed: false }) : getTunnelNodes().catch(() => null).then(async result => {
         if (result?.code === 0 && Array.isArray(result.data)) return { result, detailed: true };
         return { result: await getNodeList(), detailed: false };
       }),
@@ -669,9 +671,9 @@ export default function TunnelPage() {
       <div className="px-3 lg:px-6 py-8">
         {/* 页面头部 */}
         <div className="console-page-heading">
-        <div><h1>隧道管理</h1><p>配置入口与出口，管理连接协议和访问域名。</p></div>
+        <div><h1>{customer ? '我的隧道' : '隧道管理'}</h1><p>{customer ? '查看授权并新建转发。' : '配置入口与出口，管理连接协议和访问域名。'}</p></div>
 
-        <Button
+        {!customer && <Button
               size="sm"
               variant="flat"
               color="primary"
@@ -680,7 +682,7 @@ export default function TunnelPage() {
              
             >
               + 新增隧道
-            </Button>
+            </Button>}
      
         </div>
 
@@ -690,7 +692,7 @@ export default function TunnelPage() {
             <Button size="sm" variant="flat" onPress={() => void loadData()}>重新加载</Button>
           </div>
         )}
-        {!nodeLoadError && onlineEntryNodes.length === 0 && (
+        {!customer && !nodeLoadError && onlineEntryNodes.length === 0 && (
           <div className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800 dark:border-warning-500/30 dark:bg-warning-500/10 dark:text-warning-200">
             <span>{manageableNodes.length === 0 ? '先新增并安装节点，节点上线后即可创建隧道。' : '当前没有可选的入口节点。请检查节点在线状态和流量额度。'}</span>
             <Button size="sm" variant="flat" color="warning" onPress={() => navigate('/node')}>前往节点监控</Button>

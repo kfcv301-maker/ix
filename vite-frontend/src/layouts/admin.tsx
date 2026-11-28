@@ -8,6 +8,8 @@ import { toast } from 'react-hot-toast';
 
 import { ConsoleIcon } from '@/components/console-ui';
 import { updatePassword } from '@/api';
+import { getShopCatalog } from '@/api/commerce';
+import { isSelfRegisteredCustomer } from '@/utils/auth';
 import { safeLogout } from '@/utils/logout';
 import { siteConfig } from '@/config/site';
 import { getPanelTheme, panelThemes, savePanelTheme, getPanelAppearance, savePanelAppearance, subscribePanelPreferences, type PanelTheme, type PanelAppearance } from '@/utils/panel-theme';
@@ -40,6 +42,8 @@ export default function AdminLayout({
   const [mobileMenuVisible, setMobileMenuVisible] = useState(false);
   const [username, setUsername] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
+  const [shopAvailable, setShopAvailable] = useState(false);
+  const customer = isSelfRegisteredCustomer();
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
   const [panelTheme, setPanelTheme] = useState<PanelTheme>(() => getPanelTheme());
@@ -61,6 +65,14 @@ export default function AdminLayout({
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
   const menuButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getShopCatalog().then(response => {
+      if (active) setShopAvailable(response.code === 0 && response.data?.enabled === true && response.data.products?.length > 0);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.console = 'xboard';
@@ -317,16 +329,20 @@ export default function AdminLayout({
   // 过滤菜单项（根据权限）
   const filteredMenuItems = [
     ...menuItems,
+    { path: '/shop', label: '转发商城', group: 'forwarding' as const, icon: <ConsoleIcon name="shop" size={20}/> },
+    { path: '/shop/admin', label: '套餐与订单', group: 'management' as const, adminOnly: true, icon: <ConsoleIcon name="shop" size={20}/> },
     { path: '/profile', label: '个人中心', group: 'management' as const, icon: null },
     { path: '/settings', label: '面板地址', group: 'management' as const, icon: null },
-  ].filter(item => !('adminOnly' in item && item.adminOnly) || isAdmin);
+  ].filter(item => (!('adminOnly' in item) || !item.adminOnly || isAdmin)
+    && (item.path !== '/shop' || shopAvailable)
+    && (!customer || (item.path !== '/vps' && item.path !== '/node')));
   const activeMenuItem = filteredMenuItems.find((item) => item.path === location.pathname);
 
 
   const groups = [
     { label: '工作台', items: filteredMenuItems.filter(item => item.path === '/dashboard') },
-    { label: '业务管理', items: filteredMenuItems.filter(item => ['/forward', '/tunnel', '/traffic-pools', '/node', '/vps'].includes(item.path)) },
-    { label: '系统与账户', items: filteredMenuItems.filter(item => !['/dashboard', '/forward', '/tunnel', '/traffic-pools', '/node', '/vps'].includes(item.path)) },
+    { label: '业务管理', items: filteredMenuItems.filter(item => ['/forward', '/tunnel', '/traffic-pools', '/node', '/vps', '/shop'].includes(item.path)) },
+    { label: '系统与账户', items: filteredMenuItems.filter(item => !['/dashboard', '/forward', '/tunnel', '/traffic-pools', '/node', '/vps', '/shop'].includes(item.path)) },
   ];
   const commandItems = filteredMenuItems.filter(item => (item.label + item.path).toLowerCase().includes(commandQuery.toLowerCase().trim()));
   const collapsed = sidebarCollapsed && !isMobile;
@@ -380,7 +396,9 @@ export default function AdminLayout({
       </div>
 
       <nav className="console-mobile-tabs" aria-label="快捷导航">
-        {[['dashboard', '概览'], ['forward', '转发'], ['tunnel', '隧道'], ['node', '节点'], ['profile', '我的']].map(([path, label]) => <button key={path} type="button" onClick={() => handleMenuClick('/' + path)} aria-current={location.pathname === '/' + path ? 'page' : undefined}><ConsoleIcon name={path} size={18}/><span>{label}</span></button>)}
+        {[['dashboard', '概览'], ['forward', '转发'], ['tunnel', '隧道'], ['node', '节点'], ['profile', '我的']]
+          .filter(([path]) => !customer || path !== 'node')
+          .map(([path, label]) => <button key={path} type="button" onClick={() => handleMenuClick('/' + path)} aria-current={location.pathname === '/' + path ? 'page' : undefined}><ConsoleIcon name={path} size={18}/><span>{label}</span></button>)}
       </nav>
 
       <Modal isOpen={commandOpen} onOpenChange={setCommandOpen} placement="top-center" size="lg">

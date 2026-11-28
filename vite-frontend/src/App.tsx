@@ -6,7 +6,7 @@ import IndexPage from "@/pages/index";
 import AdminLayout from "@/layouts/admin";
 import { PageErrorBoundary } from "@/components/page-error-boundary";
 
-import { isAdmin, isLoggedIn } from "@/utils/auth";
+import { isAdmin, isLoggedIn, isSelfRegisteredCustomer } from "@/utils/auth";
 import { siteConfig } from "@/config/site";
 
 const VpsPage = lazy(() => import("@/pages/vps"));
@@ -21,6 +21,9 @@ const UserPage = lazy(() => import("@/pages/user"));
 const ProfilePage = lazy(() => import("@/pages/profile"));
 const LimitPage = lazy(() => import("@/pages/limit"));
 const ConfigPage = lazy(() => import("@/pages/config"));
+const RegisterPage = lazy(() => import("@/pages/register"));
+const ShopPage = lazy(() => import("@/pages/shop"));
+const ShopAdminPage = lazy(() => import("@/pages/shop-admin"));
 const SettingsPage = lazy(() => import("@/pages/settings").then((module) => ({ default: module.SettingsPage })));
 
 const PageFallback = () => (
@@ -122,6 +125,9 @@ function App() {
       <Route path="/traffic-pools" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ManagedTrafficPoolPage /></Suspense></ProtectedRoute>}/>
       <Route path="/traffic-pools/legacy" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><TrafficPoolsPage /></Suspense></ProtectedRoute>}/>
       <Route path="/" element={<LoginRoute />} />
+      <Route path="/register" element={<Suspense fallback={<PageFallback />}><RegisterPage /></Suspense>} />
+      <Route path="/shop" element={<ProtectedRoute><Suspense fallback={<PageFallback />}><ShopPage /></Suspense></ProtectedRoute>} />
+      <Route path="/shop/admin" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ShopAdminPage /></Suspense></ProtectedRoute>} />
       <Route 
         path="/change-password" 
         element={
@@ -158,7 +164,7 @@ function App() {
         path="/node" 
         element={
           <ProtectedRoute>
-            <Suspense fallback={<PageFallback />}><NodePage /></Suspense>
+            {isSelfRegisteredCustomer() ? <Navigate to="/dashboard" replace /> : <Suspense fallback={<PageFallback />}><NodePage /></Suspense>}
           </ProtectedRoute>
         } 
       />
@@ -166,9 +172,7 @@ function App() {
         path="/vps"
         element={
           <ProtectedRoute>
-            <Suspense fallback={<PageFallback />}>
-              <VpsPage />
-            </Suspense>
+            {isSelfRegisteredCustomer() ? <Navigate to="/dashboard" replace /> : <Suspense fallback={<PageFallback />}><VpsPage /></Suspense>}
           </ProtectedRoute>
         }
       />

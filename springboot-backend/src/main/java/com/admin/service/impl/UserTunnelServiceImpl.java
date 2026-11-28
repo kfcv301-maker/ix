@@ -6,8 +6,11 @@ import com.admin.common.dto.UserTunnelUpdateDto;
 import com.admin.common.dto.UserTunnelWithDetailDto;
 import com.admin.common.lang.R;
 import com.admin.common.task.ForwardPauseTaskService;
+import com.admin.entity.User;
 import com.admin.entity.UserTunnel;
+import com.admin.mapper.NodeDeletionMapper;
 import com.admin.mapper.TunnelMapper;
+import com.admin.mapper.UserMapper;
 import com.admin.mapper.UserTunnelMapper;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
@@ -26,6 +29,9 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
 
@@ -49,6 +55,8 @@ import java.util.UUID;
  */
 @Service
 public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTunnel> implements UserTunnelService {
+    @Resource private UserMapper userMapper;
+    @Resource private NodeDeletionMapper nodeDeletionMapper;
     @Resource private com.admin.common.service.UserProtocolPolicyService userProtocolPolicyService;
     @Resource @Lazy private com.admin.common.task.UserProtocolPolicySyncService userProtocolPolicySyncService;
     @Resource
@@ -102,8 +110,12 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
      * @return 分配结果响应
      */
     @Override
+    @Transactional
     public R assignUserTunnel(UserTunnelDto userTunnelDto) {
-        Tunnel tunnel = tunnelService.getById(userTunnelDto.getTunnelId());
+        // Checkout, forwarding and account deletion synchronize on the same owner row.
+        User user = userMapper.lockById(userTunnelDto.getUserId().longValue());
+        if (user == null) return R.err("用户不存在");
+        Tunnel tunnel = nodeDeletionMapper.lockTunnel(userTunnelDto.getTunnelId().longValue());
         if (tunnel == null) return R.err("隧道不存在");
         if (tunnel.getOwnerUserId() != null
                 && !tunnel.getOwnerUserId().equals(userTunnelDto.getUserId().longValue())) {
@@ -140,8 +152,10 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
         }
 
         if (success) {
-            WebSocketServer.closeUserSessions(userTunnel.getUserId().longValue());
-            dispatchProtocolSync(userTunnel.getId());
+            afterGrantCommit(() -> {
+                WebSocketServer.closeUserSessions(userTunnel.getUserId().longValue());
+                dispatchProtocolSync(userTunnel.getId());
+            });
             return R.ok(SUCCESS_ASSIGN_MSG);
         }
         
@@ -168,29 +182,30 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
      * @return 删除结果响应
      */
     @Override
+    @Transactional
     public R removeUserTunnel(Integer id) {
-        // 1. 获取用户隧道权限信息
-        UserTunnel userTunnel = this.getById(id);
-        if (userTunnel == null) {
+        UserTunnel selected = this.getById(id);
+        if (selected == null) return R.err(ERROR_PERMISSION_NOT_FOUND);
+
+        userMapper.lockById(selected.getUserId().longValue());
+        nodeDeletionMapper.lockTunnel(selected.getTunnelId().longValue());
+        UserTunnel grant = baseMapper.selectOne(new QueryWrapper<UserTunnel>().eq("id", id).last("FOR UPDATE"));
+        if (grant == null || !Objects.equals(grant.getUserId(), selected.getUserId())
+                || !Objects.equals(grant.getTunnelId(), selected.getTunnelId())) {
             return R.err(ERROR_PERMISSION_NOT_FOUND);
         }
 
-        // Do not let a permission deletion fall back to direct database
-        // removal of forwards. Each forward must first enter the durable
-        // per-node delete workflow and remain visible until every Agent ACKs.
-        long forwardCount = forwardService.count(new QueryWrapper<Forward>()
-                .eq("user_id", userTunnel.getUserId()).eq("tunnel_id", userTunnel.getTunnelId()));
-        if (forwardCount > 0) {
-            return R.err("该权限下仍有 " + forwardCount + " 条转发，请先在转发管理中删除并等待节点清理完成");
+        // The initial grant read may have opened a repeatable-read snapshot
+        // before the owner lock. A locking read sees any rule committed since then.
+        Forward existing = forwardService.getOne(new QueryWrapper<Forward>().select("id")
+                .eq("user_id", grant.getUserId()).eq("tunnel_id", grant.getTunnelId()).last("LIMIT 1 FOR UPDATE"));
+        if (existing != null) {
+            return R.err("该权限下仍有转发，请先在转发管理中删除并等待节点清理完成");
         }
 
-        // 删除用户隧道权限记录
-        boolean success = this.removeById(id);
-        if (success) {
-            WebSocketServer.closeUserSessions(userTunnel.getUserId().longValue());
-            return R.ok(SUCCESS_REMOVE_MSG);
-        }
-        return R.err(ERROR_PERMISSION_NOT_FOUND);
+        if (!this.removeById(id)) return R.err(ERROR_PERMISSION_NOT_FOUND);
+        afterGrantCommit(() -> WebSocketServer.closeUserSessions(grant.getUserId().longValue()));
+        return R.ok(SUCCESS_REMOVE_MSG);
     }
 
 
@@ -278,6 +293,16 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
     }
 
     // ========== 私有辅助方法 ==========
+
+    private void afterGrantCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { action.run(); }
+        });
+    }
 
     private void dispatchProtocolSync(Integer id) {
         try { userProtocolPolicySyncService.syncGrant(id); }

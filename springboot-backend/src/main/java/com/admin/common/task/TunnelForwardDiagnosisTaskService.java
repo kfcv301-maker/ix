@@ -1,5 +1,7 @@
 package com.admin.common.task;
 
+import com.admin.common.constants.AccountAccess;
+import com.admin.common.utils.PublicForwardTargets;
 import com.admin.common.lang.R;
 import com.admin.common.utils.TunnelForwardDiagnosisLimiter;
 import com.admin.entity.Forward;
@@ -184,6 +186,9 @@ public class TunnelForwardDiagnosisTaskService {
                     || !Objects.equals(latest.getRemoteAddr(), forward.getRemoteAddr())
                     || (!Objects.equals(requester.getRoleId(), 0) && !Objects.equals(latest.getUserId(), task.requesterUserId))) {
                 return failedReport(forward, "转发已删除或配置、归属已变化，请重新检测", "failed");
+            }
+            if (AccountAccess.isSelfRegistered(requester.getRoleId()) && !PublicForwardTargets.isValid(latest.getRemoteAddr())) {
+                return failedReport(forward, "检测目标必须是带端口的公网 IP", "not_run");
             }
             if (task.isTerminal() || Thread.currentThread().isInterrupted()) return failedReport(forward, "检测已中止", "cancelled");
             return reportForForward(forward, forwardService.diagnoseForwardForSystem(forward,

@@ -149,6 +149,9 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     @Override
     @Transactional(rollbackFor = Exception.class)
     public R createTunnel(TunnelDto tunnelDto) {
+        if (AccountAccess.isSelfRegistered(JwtUtil.getRoleIdFromToken())) {
+            return R.err(403, "自助注册账号只能使用已授权的隧道");
+        }
         List<Long> entryNodeIds = normalizeEntryNodeIds(tunnelDto);
         if (entryNodeIds.isEmpty()) {
             return R.err("请至少选择一个入口节点");
@@ -382,8 +385,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     @Override
     @Transactional(rollbackFor = Exception.class)
     public R deleteTunnel(Long id) {
-        // 1. 验证隧道是否存在
-        Tunnel existing = this.getById(id);
+        // Keep the tunnel present until any concurrent grant or purchase has committed.
+        Tunnel existing = nodeDeletionMapper.lockTunnel(id);
         if (existing == null) {
             return R.err(ERROR_TUNNEL_NOT_FOUND);
         }

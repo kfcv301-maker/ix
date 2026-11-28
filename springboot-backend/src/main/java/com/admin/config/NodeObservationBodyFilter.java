@@ -16,9 +16,13 @@ public class NodeObservationBodyFilter extends OncePerRequestFilter {
         return !"POST".equals(request.getMethod()) || !(request.getContextPath()+"/api/v1/node/address-observation").equals(request.getRequestURI());
     }
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws ServletException,IOException {
-        if (request.getContentLengthLong()>LIMIT) { response.setStatus(413);return; }
-        byte[] bytes=request.getInputStream().readNBytes(LIMIT+1);
-        if (bytes.length>LIMIT) { response.setStatus(413);return; }
+        forwardBoundedBody(request,response,chain,LIMIT);
+    }
+
+    static void forwardBoundedBody(HttpServletRequest request,HttpServletResponse response,FilterChain chain,int limit) throws ServletException,IOException {
+        if (request.getContentLengthLong()>limit) { response.setStatus(413);return; }
+        byte[] bytes=request.getInputStream().readNBytes(limit+1);
+        if (bytes.length>limit) { response.setStatus(413);return; }
         chain.doFilter(new HttpServletRequestWrapper(request) {
             @Override public ServletInputStream getInputStream() {
                 var input=new ByteArrayInputStream(bytes);

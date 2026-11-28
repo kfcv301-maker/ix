@@ -1,5 +1,6 @@
 package com.admin.service.impl;
 
+import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.VpsActionDto;
 import com.admin.common.dto.VpsFingerprintConfirmDto;
 import com.admin.common.dto.VpsHostDto;
@@ -74,6 +75,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     @Override
     public R createHost(VpsHostDto hostDto) {
         Actor actor = currentActor();
+        if (actor.selfRegistered) return R.err(403, "自助注册账号不能托管 VPS");
         boolean administrator = actor.administrator;
 
         String normalizedHost;
@@ -110,6 +112,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     @Override
     public R updateHost(VpsHostUpdateDto hostDto) {
         Actor actor = currentActor();
+        if (actor.selfRegistered) return R.err(403, "当前账号不能管理 VPS");
         VpsHost host = getById(hostDto.getId());
         if (host == null || !Objects.equals(host.getStatus(), ACTIVE_STATUS)) return R.err("VPS 不存在");
         if (!canManage(host, actor)) return R.err(403, "你只能修改自己托管的 VPS；管理员托管并分配的 VPS 不可修改连接凭据");
@@ -172,6 +175,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     @Override
     public R deleteHost(VpsActionDto actionDto) {
         Actor actor = currentActor();
+        if (actor.selfRegistered) return R.err(403, "当前账号不能管理 VPS");
         VpsHost host = getById(actionDto.getId());
         if (host == null || !Objects.equals(host.getStatus(), ACTIVE_STATUS)) return R.err("VPS 不存在");
         if (!canManage(host, actor)) return R.err(403, "没有删除此 VPS 的权限");
@@ -198,6 +202,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     @Override
     public R resetFingerprint(VpsActionDto actionDto) {
         Actor actor = currentActor();
+        if (actor.selfRegistered) return R.err(403, "当前账号不能管理 VPS");
         VpsHost host = getById(actionDto.getId());
         if (host == null || !Objects.equals(host.getStatus(), ACTIVE_STATUS)) return R.err("VPS 不存在");
         if (!canManage(host, actor)) return R.err(403, "没有重新验证此 VPS SSH 指纹的权限");
@@ -223,6 +228,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     @Override
     public R confirmFingerprint(VpsFingerprintConfirmDto confirmDto) {
         Actor actor = currentActor();
+        if (actor.selfRegistered) return R.err(403, "当前账号不能管理 VPS");
         VpsHost host = getById(confirmDto.getId());
         if (host == null || !Objects.equals(host.getStatus(), ACTIVE_STATUS)) return R.err("VPS 不存在");
         if (!canManage(host, actor)) return R.err(403, "没有确认此 VPS SSH 指纹的权限");
@@ -248,6 +254,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
         List<Map<String, Object>> users = userMapper.selectList(new QueryWrapper<User>()
                         .eq("status", ACTIVE_STATUS)
                         .ne("role_id", 0)
+                        .ne("role_id", AccountAccess.SELF_REGISTERED_ROLE_ID)
                         .orderByAsc("user"))
                 .stream()
                 .map(user -> {
@@ -262,10 +269,10 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
 
     @Override
     public VpsHost findOperableHost(Long userId, boolean administrator, Long hostId) {
-        if (hostId == null) return null;
+        if (hostId == null || (!administrator && !isAssignableUser(userId))) return null;
         VpsHost host = getById(hostId);
         if (host == null || !Objects.equals(host.getStatus(), ACTIVE_STATUS)) return null;
-        return canOperate(host, new Actor(userId, administrator)) ? host : null;
+        return canOperate(host, new Actor(userId, administrator, false)) ? host : null;
     }
 
     @Override
@@ -281,6 +288,7 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
 
     @Override
     public List<VpsHost> listAccessibleHosts(Long userId, boolean administrator) {
+        if (!administrator && !isAssignableUser(userId)) return List.of();
         QueryWrapper<VpsHost> query = new QueryWrapper<VpsHost>()
                 .eq("status", ACTIVE_STATUS)
                 .orderByDesc("created_time");
@@ -384,7 +392,8 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
 
     private Actor currentActor() {
         String token = HttpContextUtils.getHttpServletRequest().getHeader("Authorization");
-        return new Actor(JwtUtil.getUserIdFromToken(token), Objects.equals(JwtUtil.getRoleIdFromToken(token), 0));
+        Integer roleId = JwtUtil.getRoleIdFromToken(token);
+        return new Actor(JwtUtil.getUserIdFromToken(token), Objects.equals(roleId, 0), AccountAccess.isSelfRegistered(roleId));
     }
 
     private boolean canOperate(VpsHost host, Actor actor) {
@@ -397,8 +406,10 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     }
 
     private boolean isAssignableUser(Long userId) {
+        if (userId == null) return false;
         User user = userMapper.selectById(userId);
-        return user != null && Objects.equals(user.getStatus(), ACTIVE_STATUS) && !Objects.equals(user.getRoleId(), 0);
+        return user != null && Objects.equals(user.getStatus(), ACTIVE_STATUS)
+                && !Objects.equals(user.getRoleId(), 0) && !AccountAccess.isSelfRegistered(user.getRoleId());
     }
 
     private List<VpsHostView> toViews(List<VpsHost> hosts, Actor actor) {
@@ -487,10 +498,12 @@ public class VpsHostServiceImpl extends ServiceImpl<VpsHostMapper, VpsHost> impl
     private static final class Actor {
         private final Long userId;
         private final boolean administrator;
+        private final boolean selfRegistered;
 
-        private Actor(Long userId, boolean administrator) {
+        private Actor(Long userId, boolean administrator, boolean selfRegistered) {
             this.userId = userId;
             this.administrator = administrator;
+            this.selfRegistered = selfRegistered;
         }
     }
 }

@@ -12,6 +12,7 @@ import { createRealtimeTicket, getRealtimeNodes, getSubscriptionToken, getUserPa
 import { getRealtimeSocketUrl } from "@/utils/realtime-socket";
 import { acceptRealtimeMetric, createRealtimeConnectionGate } from "@/utils/realtime-state";
 import { assignedEntryAddress, UNASSIGNED_ENTRY_ADDRESS, type EntryAddressMode } from '@/utils/entry-address';
+import { isSelfRegisteredCustomer } from '@/utils/auth';
 
 interface UserInfo {
   user?: string;
@@ -757,7 +758,7 @@ export default function DashboardPage() {
              ['forward', '转发规则', '查看入口与目标，管理转发状态'],
              ['tunnel', isAdmin ? '隧道管理' : '我的隧道', isAdmin ? '配置入口和出口' : '查看授权并新建转发'],
              ['node', '节点监控', '查看在线状态、资源与实时流量'],
-           ].map(([path, title, description]) =>
+           ].filter(([path]) => path !== 'node' || !isSelfRegisteredCustomer()).map(([path, title, description]) =>
              <button key={path} type="button" onClick={() => navigate('/' + path)}>
                <ConsoleIcon name={path}/><span><strong>{title}</strong><small>{description}</small></span><ConsoleIcon name="arrow" size={15}/>
              </button>)}

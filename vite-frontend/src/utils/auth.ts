@@ -33,6 +33,10 @@ export function isAdmin(): boolean {
   return roleId === 0;
 }
 
+export function isSelfRegisteredCustomer(): boolean {
+  return getCurrentUserRoleId() === 2;
+}
+
 /**
  * 判断当前用户是否有指定角色
  * @param targetRoleId 目标角色ID
@@ -69,4 +73,4 @@ export function requireAdmin<T extends (...args: any[]) => any>(
     }
     return fn(...args);
   }) as T;
-} 
+}

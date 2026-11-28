@@ -1,0 +1,108 @@
+package com.admin.service.impl;
+
+import com.admin.common.constants.AccountAccess;
+import com.admin.common.dto.ForwardDto;
+import com.admin.common.dto.ForwardUpdateDto;
+import com.admin.common.dto.NodeDto;
+import com.admin.common.dto.TunnelDto;
+import com.admin.common.dto.VpsHostDto;
+import com.admin.common.lang.R;
+import com.admin.common.service.ForwardCreationService;
+import com.admin.common.utils.JwtUtil;
+import com.admin.entity.Forward;
+import com.admin.entity.User;
+import com.admin.mapper.ForwardMapper;
+import com.admin.mapper.UserMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+class CustomerForwardAccessTest {
+    @Test void selfRegisteredAccountCannotCreateInfrastructureOrUseAnAccidentallyAssignedVps() {
+        try (var jwt = mockStatic(JwtUtil.class)) {
+            jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(AccountAccess.SELF_REGISTERED_ROLE_ID);
+            assertEquals(403, new NodeServiceImpl().createNode(new NodeDto()).getCode());
+            assertEquals(403, new TunnelServiceImpl().createTunnel(new TunnelDto()).getCode());
+
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader("Authorization", "buyer-session");
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+            try {
+                jwt.when(() -> JwtUtil.getRoleIdFromToken("buyer-session")).thenReturn(AccountAccess.SELF_REGISTERED_ROLE_ID);
+                jwt.when(() -> JwtUtil.getUserIdFromToken("buyer-session")).thenReturn(7L);
+                VpsHostServiceImpl vps = new VpsHostServiceImpl();
+                UserMapper users = mock(UserMapper.class);
+                ReflectionTestUtils.setField(vps, "userMapper", users);
+                User buyer = new User(); buyer.setRoleId(AccountAccess.SELF_REGISTERED_ROLE_ID); buyer.setStatus(1);
+                when(users.selectById(7L)).thenReturn(buyer);
+                assertEquals(403, vps.createHost(new VpsHostDto()).getCode());
+                assertTrue(vps.listAccessibleHosts(7L, false).isEmpty());
+                assertNull(vps.findOperableHost(7L, false, 45L));
+            } finally {
+                RequestContextHolder.resetRequestAttributes();
+            }
+        }
+    }
+
+    @Test void buyerCreateChecksTargetsBeforeAnyRuleLookupAndLegacyAccountKeepsHostnames() {
+        ForwardServiceImpl service = new ForwardServiceImpl();
+        ForwardCreationService queued = mock(ForwardCreationService.class);
+        ReflectionTestUtils.setField(service, "forwardCreationService", queued);
+        ForwardDto create = new ForwardDto();
+        create.setTunnelId(42);
+        create.setRemoteAddr("tracking.example:443");
+        when(queued.findExisting(7, null, null)).thenReturn(R.ok());
+        try (var jwt = mockStatic(JwtUtil.class)) {
+            jwt.when(JwtUtil::getUserIdFromToken).thenReturn(7);
+            jwt.when(JwtUtil::getNameFromToken).thenReturn("buyer");
+            jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(AccountAccess.SELF_REGISTERED_ROLE_ID);
+            assertNotEquals(0, service.createForward(create).getCode());
+            create.setRemoteAddr("1.1.1.1:443");
+            create.setVpsHostId(45L);
+            assertEquals(403, service.createForward(create).getCode());
+            verifyNoInteractions(queued);
+
+            create.setVpsHostId(null);
+            create.setRemoteAddr(" 1.1.1.1:443, [2606:4700::1]:443 ");
+            assertEquals(0, service.createForward(create).getCode());
+            assertEquals("1.1.1.1:443,[2606:4700::1]:443", create.getRemoteAddr());
+
+            jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(1);
+            create.setRemoteAddr("tracking.example:443");
+            assertEquals(0, service.createForward(create).getCode());
+            assertEquals("tracking.example:443", create.getRemoteAddr());
+        }
+    }
+
+    @Test void administratorEditingACustomerRuleStillEnforcesTheLockedOwnerPolicy() {
+        ForwardServiceImpl service = spy(new ForwardServiceImpl());
+        UserMapper users = mock(UserMapper.class);
+        ForwardMapper forwards = mock(ForwardMapper.class);
+        ReflectionTestUtils.setField(service, "userMapper", users);
+        ReflectionTestUtils.setField(service, "baseMapper", forwards);
+
+        Forward forward = new Forward(); forward.setId(15L); forward.setUserId(7); forward.setStatus(1);
+        doReturn(forward).when(service).getById(15L);
+        when(forwards.selectOne(any())).thenReturn(forward);
+        User buyer = new User(); buyer.setId(7L); buyer.setStatus(1); buyer.setRoleId(AccountAccess.SELF_REGISTERED_ROLE_ID);
+        when(users.lockById(7L)).thenReturn(buyer);
+
+        ForwardUpdateDto update = new ForwardUpdateDto();
+        update.setId(15L); update.setTunnelId(42); update.setRemoteAddr("tracking.example:443");
+        try (var jwt = mockStatic(JwtUtil.class)) {
+            jwt.when(JwtUtil::getUserIdFromToken).thenReturn(1);
+            jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(0);
+            jwt.when(JwtUtil::getNameFromToken).thenReturn("admin");
+            R rejected = service.updateForward(update);
+            assertNotEquals(0, rejected.getCode());
+            assertTrue(rejected.getMsg().contains("公网 IP"));
+            verify(users).lockById(7L);
+        }
+    }
+}

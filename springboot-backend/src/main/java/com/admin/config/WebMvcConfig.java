@@ -67,6 +67,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/api/v1/open_api/**")
                 .excludePathPatterns("/api/v1/config/get")
                 .excludePathPatterns("/api/v1/user/login")
+                .excludePathPatterns("/api/v1/registration/status",
+                        "/api/v1/registration/code", "/api/v1/registration/complete")
+                .excludePathPatterns("/api/v1/shop/epay/notify")
                 .excludePathPatterns("/api/v1/node/bootstrap/*")
                 .excludePathPatterns("/api/v1/node/install-script/*")
                 .excludePathPatterns("/api/v1/node/install-config/*")
