@@ -9,7 +9,7 @@ import { toast } from 'react-hot-toast';
 import { ConsoleIcon } from '@/components/console-ui';
 import { updatePassword } from '@/api';
 import { getShopCatalog } from '@/api/commerce';
-import { isSelfRegisteredCustomer } from '@/utils/auth';
+import { isAdmin, isSelfRegisteredCustomer } from '@/utils/auth';
 import { safeLogout } from '@/utils/logout';
 import { siteConfig } from '@/config/site';
 import { getPanelTheme, panelThemes, savePanelTheme, getPanelAppearance, savePanelAppearance, subscribePanelPreferences, type PanelTheme, type PanelAppearance } from '@/utils/panel-theme';
@@ -17,10 +17,35 @@ import { getPanelTheme, panelThemes, savePanelTheme, getPanelAppearance, savePan
 interface MenuItem {
   path: string;
   label: string;
-  icon: React.ReactNode;
-  adminOnly?: boolean;
-  group: 'forwarding' | 'management';
+  icon?: string;
+  audience?: 'admin' | 'buyer' | 'infrastructure';
 }
+
+const navigationSections: { label: string; items: MenuItem[] }[] = [
+  { label: '工作台', items: [{ path: '/dashboard', label: '仪表板' }] },
+  { label: '转发与节点', items: [
+    { path: '/forward', label: '转发管理' },
+    { path: '/tunnel', label: '隧道管理' },
+    { path: '/traffic-pools', label: '流量池', audience: 'admin' },
+    { path: '/node', label: '节点监控', audience: 'infrastructure' },
+    { path: '/vps', label: 'VPS 托管', audience: 'infrastructure' },
+    { path: '/limit', label: '限速管理', audience: 'admin' },
+  ] },
+  { label: '商城与订单', items: [
+    { path: '/shop', label: '购买套餐', audience: 'buyer' },
+    { path: '/shop/orders', label: '我的订单', icon: 'list', audience: 'buyer' },
+    { path: '/shop/admin/products', label: '套餐管理', icon: 'shop', audience: 'admin' },
+    { path: '/shop/admin/orders', label: '订单管理', icon: 'list', audience: 'admin' },
+  ] },
+  { label: '用户与账户', items: [
+    { path: '/user', label: '用户管理', audience: 'admin' },
+    { path: '/profile', label: '个人中心' },
+  ] },
+  { label: '系统设置', items: [
+    { path: '/config', label: '网站配置', audience: 'admin' },
+    { path: '/settings', label: '面板地址' },
+  ] },
+];
 
 interface PasswordForm {
   newUsername: string;
@@ -41,7 +66,7 @@ export default function AdminLayout({
   const [isMobile, setIsMobile] = useState(false);
   const [mobileMenuVisible, setMobileMenuVisible] = useState(false);
   const [username, setUsername] = useState('');
-  const [isAdmin, setIsAdmin] = useState(false);
+  const administrator = isAdmin();
   const [shopAvailable, setShopAvailable] = useState(false);
   const customer = isSelfRegisteredCustomer();
   const [passwordLoading, setPasswordLoading] = useState(false);
@@ -67,12 +92,13 @@ export default function AdminLayout({
   const menuButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    if (administrator) return;
     let active = true;
     void getShopCatalog().then(response => {
       if (active) setShopAvailable(response.code === 0 && response.data?.enabled === true && response.data.products?.length > 0);
     });
     return () => { active = false; };
-  }, []);
+  }, [administrator]);
 
   useEffect(() => {
     document.documentElement.dataset.console = 'xboard';
@@ -113,95 +139,6 @@ export default function AdminLayout({
   }, [location.pathname]);
 
   // 菜单项配置
-  const menuItems: MenuItem[] = [
-    {
-      path: '/dashboard',
-      label: '仪表板',
-      group: 'forwarding',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zM3 10a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1v-6zM14 9a1 1 0 00-1 1v6a1 1 0 001 1h2a1 1 0 001-1v-6a1 1 0 00-1-1h-2z" />
-        </svg>
-      )
-    },
-    {
-      path: '/forward',
-      label: '转发管理',
-      group: 'forwarding',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clipRule="evenodd" />
-        </svg>
-      )
-    },
-    {
-      path: '/tunnel',
-      label: '隧道管理',
-      group: 'forwarding',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M12.586 4.586a2 2 0 112.828 2.828l-3 3a2 2 0 01-2.828 0 1 1 0 00-1.414 1.414 4 4 0 005.656 0l3-3a4 4 0 00-5.656-5.656l-1.5 1.5a1 1 0 101.414 1.414l1.5-1.5zm-5 5a2 2 0 012.828 0 1 1 0 101.414-1.414 4 4 0 00-5.656 0l-3 3a4 4 0 105.656 5.656l1.5-1.5a1 1 0 10-1.414-1.414l-1.5 1.5a2 2 0 11-2.828-2.828l3-3z" clipRule="evenodd" />
-        </svg>
-      ),
-      adminOnly: false
-    },
-    { path: '/traffic-pools', label: '流量池', group: 'forwarding', adminOnly: true, icon: <ConsoleIcon name="traffic-pools" size={20}/> },
-    {
-      path: '/node',
-      label: '节点监控',
-      group: 'forwarding',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M3 3a1 1 0 000 2v8a2 2 0 002 2h2.586l-1.293 1.293a1 1 0 101.414 1.414L10 15.414l2.293 2.293a1 1 0 001.414-1.414L12.414 15H15a2 2 0 002-2V5a1 1 0 100-2H3zm11.707 4.707a1 1 0 00-1.414-1.414L10 9.586 8.707 8.293a1 1 0 00-1.414 0l-2 2a1 1 0 101.414 1.414L8 10.414l1.293 1.293a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-        </svg>
-      ),
-      adminOnly: false
-    },
-    {
-      path: '/vps',
-      label: 'VPS 托管',
-      group: 'management',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M3 4a1 1 0 011-1h14a1 1 0 011 1v8a1 1 0 01-1 1h-3v2h1a1 1 0 110 2H4a1 1 0 010-2h1v-2H2a1 1 0 01-1-1V4a1 1 0 011-1h2zm2 9v2h6v-2H5zm-2-8v6h14V5H3z" clipRule="evenodd" />
-        </svg>
-      )
-    },
-    {
-      path: '/limit',
-      label: '限速管理',
-      group: 'management',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
-        </svg>
-      ),
-      adminOnly: true
-    },
-    {
-      path: '/user',
-      label: '用户管理',
-      group: 'management',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z" />
-        </svg>
-      ),
-      adminOnly: true
-    },
-    {
-      path: '/config',
-      label: '网站配置',
-      group: 'management',
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
-        </svg>
-      ),
-      adminOnly: true
-    }
-  ];
-
   // 检查移动端
   const checkMobile = () => {
     setIsMobile(window.innerWidth <= 768);
@@ -214,17 +151,7 @@ export default function AdminLayout({
     // 获取用户信息
     const name = localStorage.getItem('name') || 'Admin';
     
-    // 兼容处理：如果没有admin字段，根据role_id判断（0为管理员）
-    let adminFlag = localStorage.getItem('admin') === 'true';
-    if (localStorage.getItem('admin') === null) {
-      const roleId = parseInt(localStorage.getItem('role_id') || '1', 10);
-      adminFlag = roleId === 0;
-      // 补充设置admin字段，避免下次再次判断
-      localStorage.setItem('admin', adminFlag.toString());
-    }
-    
     setUsername(name);
-    setIsAdmin(adminFlag);
 
     // 响应式检查
     checkMobile();
@@ -326,24 +253,19 @@ export default function AdminLayout({
     });
   };
 
-  // 过滤菜单项（根据权限）
-  const filteredMenuItems = [
-    ...menuItems,
-    { path: '/shop', label: '转发商城', group: 'forwarding' as const, icon: <ConsoleIcon name="shop" size={20}/> },
-    { path: '/shop/admin', label: '套餐与订单', group: 'management' as const, adminOnly: true, icon: <ConsoleIcon name="shop" size={20}/> },
-    { path: '/profile', label: '个人中心', group: 'management' as const, icon: null },
-    { path: '/settings', label: '面板地址', group: 'management' as const, icon: null },
-  ].filter(item => (!('adminOnly' in item) || !item.adminOnly || isAdmin)
-    && (item.path !== '/shop' || shopAvailable)
-    && (!customer || (item.path !== '/vps' && item.path !== '/node')));
-  const activeMenuItem = filteredMenuItems.find((item) => item.path === location.pathname);
+  const groups = navigationSections.map(section => ({
+    ...section,
+    items: section.items.filter(item => {
+      if (item.audience === 'admin') return administrator;
+      if (item.audience === 'infrastructure') return !customer;
+      if (item.audience === 'buyer') return !administrator && (item.path !== '/shop' || shopAvailable);
+      return true;
+    }),
+  })).filter(section => section.items.length > 0);
+  const filteredMenuItems = groups.flatMap(section => section.items);
+  const activeMenuItem = navigationSections.flatMap(section => section.items)
+    .find(item => item.path === location.pathname);
 
-
-  const groups = [
-    { label: '工作台', items: filteredMenuItems.filter(item => item.path === '/dashboard') },
-    { label: '业务管理', items: filteredMenuItems.filter(item => ['/forward', '/tunnel', '/traffic-pools', '/node', '/vps', '/shop'].includes(item.path)) },
-    { label: '系统与账户', items: filteredMenuItems.filter(item => !['/dashboard', '/forward', '/tunnel', '/traffic-pools', '/node', '/vps', '/shop'].includes(item.path)) },
-  ];
   const commandItems = filteredMenuItems.filter(item => (item.label + item.path).toLowerCase().includes(commandQuery.toLowerCase().trim()));
   const collapsed = sidebarCollapsed && !isMobile;
 
@@ -357,12 +279,12 @@ export default function AdminLayout({
           <button type="button" className="console-icon-button console-mobile-close" aria-label="关闭导航" onClick={hideMobileMenu}><ConsoleIcon name="close"/></button>
         </div>
         <nav className="console-nav">
-          {groups.map(group => <React.Fragment key={group.label}>
+          {groups.map(group => <div className="console-nav-group" role="group" aria-label={group.label} key={group.label}>
             <p className="console-nav-section">{group.label}</p>
-            {group.items.map(item => <button key={item.path} type="button" onClick={() => handleMenuClick(item.path)} className="console-nav-link" aria-current={location.pathname === item.path ? 'page' : undefined} title={collapsed ? item.label : undefined}>
-              <ConsoleIcon name={item.path.slice(1)}/><span className="console-nav-label">{item.label}</span>
+            {group.items.map(item => <button key={item.path} type="button" onClick={() => handleMenuClick(item.path)} className="console-nav-link" aria-label={item.label} aria-current={location.pathname === item.path ? 'page' : undefined} title={collapsed ? item.label : undefined}>
+              <ConsoleIcon name={item.icon ?? item.path.slice(1)}/><span className="console-nav-label">{item.label}</span>
             </button>)}
-          </React.Fragment>)}
+          </div>)}
         </nav>
         <div className="console-sidebar-footer">
           <button type="button" className="console-nav-link" onClick={() => { setIsThemePickerOpen(true); hideMobileMenu(); }} title={collapsed ? '主题切换' : undefined}><ConsoleIcon name="theme"/><span className="console-nav-label">主题切换</span></button>
@@ -404,7 +326,7 @@ export default function AdminLayout({
       <Modal isOpen={commandOpen} onOpenChange={setCommandOpen} placement="top-center" size="lg">
         <ModalContent><ModalHeader>前往页面</ModalHeader><ModalBody>
           <Input autoFocus aria-label="搜索页面名称" placeholder="输入页面名称…" value={commandQuery} onValueChange={setCommandQuery} variant="bordered" startContent={<ConsoleIcon name="search" size={16}/>}/>
-          <div className="console-command-list">{commandItems.map(item => <button key={item.path} type="button" onClick={() => { setCommandOpen(false); setCommandQuery(''); handleMenuClick(item.path); }}><ConsoleIcon name={item.path.slice(1)}/><span>{item.label}</span><span>前往 →</span></button>)}{commandItems.length === 0 && <p className="py-6 text-center text-default-500 text-sm">未找到页面</p>}</div>
+          <div className="console-command-list">{commandItems.map(item => <button key={item.path} type="button" onClick={() => { setCommandOpen(false); setCommandQuery(''); handleMenuClick(item.path); }}><ConsoleIcon name={item.icon ?? item.path.slice(1)}/><span>{item.label}</span><span>前往 →</span></button>)}{commandItems.length === 0 && <p className="py-6 text-center text-default-500 text-sm">未找到页面</p>}</div>
         </ModalBody></ModalContent>
       </Modal>
       {/* 修改密码弹窗 */}

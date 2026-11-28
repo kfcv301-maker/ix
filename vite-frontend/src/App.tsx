@@ -24,6 +24,7 @@ const ConfigPage = lazy(() => import("@/pages/config"));
 const RegisterPage = lazy(() => import("@/pages/register"));
 const ShopPage = lazy(() => import("@/pages/shop"));
 const ShopAdminPage = lazy(() => import("@/pages/shop-admin"));
+const ShopAdminOrdersPage = lazy(() => import("@/pages/shop-admin-orders"));
 const SettingsPage = lazy(() => import("@/pages/settings").then((module) => ({ default: module.SettingsPage })));
 
 const PageFallback = () => (
@@ -127,7 +128,10 @@ function App() {
       <Route path="/" element={<LoginRoute />} />
       <Route path="/register" element={<Suspense fallback={<PageFallback />}><RegisterPage /></Suspense>} />
       <Route path="/shop" element={<ProtectedRoute><Suspense fallback={<PageFallback />}><ShopPage /></Suspense></ProtectedRoute>} />
-      <Route path="/shop/admin" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ShopAdminPage /></Suspense></ProtectedRoute>} />
+      <Route path="/shop/orders" element={<ProtectedRoute><Suspense fallback={<PageFallback />}><ShopPage view="orders" /></Suspense></ProtectedRoute>} />
+      <Route path="/shop/admin" element={<ProtectedRoute adminOnly skipLayout><Navigate to="/shop/admin/products" replace /></ProtectedRoute>} />
+      <Route path="/shop/admin/products" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ShopAdminPage /></Suspense></ProtectedRoute>} />
+      <Route path="/shop/admin/orders" element={<ProtectedRoute adminOnly><Suspense fallback={<PageFallback />}><ShopAdminOrdersPage /></Suspense></ProtectedRoute>} />
       <Route 
         path="/change-password" 
         element={
