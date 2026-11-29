@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.security.MessageDigest;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Clock;
@@ -22,6 +23,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -129,6 +132,132 @@ class TunnelShopTest {
         verifier.initVerify(merchant.getPublic());
         verifier.update(canonical.getBytes(StandardCharsets.UTF_8));
         assertTrue(verifier.verify(Base64.getDecoder().decode(fields.get("sign"))));
+    }
+
+    @Test
+    void panelGatewaySettingsAreEncryptedRedactedAndReloaded() {
+        var store = new EpaySettingsStore(jdbc, "test-local-settings-key");
+        store.initialize();
+        var gateway = new EpayGateway(new MockEnvironment(), store);
+        assertEquals("none", gateway.status().source());
+        assertFalse(gateway.configured());
+
+        String privateKey = encode(merchant.getPrivate().getEncoded());
+        String platformKey = encode(platform.getPublic().getEncoded());
+        var draft = gateway.save(new EpayGateway.Setup(0L, false, "V2",
+                "https://new-pay.example.invalid/api/pay/submit", "https://panel.example.invalid/", "10001",
+                "alipay", null, privateKey, platformKey));
+        assertEquals("https://new-pay.example.invalid", draft.gatewayUrl());
+        assertEquals("https://panel.example.invalid" + EpayGateway.NOTIFY_PATH, draft.notifyUrl());
+        assertTrue(draft.hasMerchantPrivateKey());
+        assertFalse(draft.enabled());
+        String encoded = store.read().payload();
+        assertFalse(encoded.contains(privateKey));
+        assertFalse(encoded.contains(platformKey));
+        String publicResponse = com.alibaba.fastjson2.JSON.toJSONString(draft);
+        assertFalse(publicResponse.contains(privateKey));
+        assertFalse(publicResponse.contains(platformKey));
+
+        var restarted = new EpayGateway(new MockEnvironment(), store);
+        assertEquals(draft, restarted.status());
+        assertThrows(IllegalArgumentException.class, () -> restarted.save(new EpayGateway.Setup(0L, true, "V2",
+                draft.gatewayUrl(), draft.publicOrigin(), draft.merchantId(), draft.paymentType(), null, "", "")));
+        restarted.save(new EpayGateway.Setup(1L, true, "V2", draft.gatewayUrl(), draft.publicOrigin(),
+                draft.merchantId(), draft.paymentType(), null, "", ""));
+        assertTrue(gateway.configured(), "another gateway instance reads the saved revision");
+    }
+
+    @Test
+    void pausingOrReplacingTheGatewayKeepsTheOriginalOrderVerifier() throws Exception {
+        var store = new EpaySettingsStore(jdbc, "test-local-settings-key");
+        store.initialize();
+        var gateway = new EpayGateway(config, store);
+        var live = new TunnelShop(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), gateway, clock);
+        live.initializeTables();
+        var order = live.createOrder(2, product.id(), 2500).order();
+        var before = gateway.status();
+        gateway.save(new EpayGateway.Setup(0L, false, "V2", before.gatewayUrl(), before.publicOrigin(),
+                before.merchantId(), before.paymentType(), null, "", ""));
+        assertFalse(live.catalog().enabled());
+        assertThrows(IllegalArgumentException.class, () -> live.createOrder(3, product.id(), 2500));
+
+        var replacement = java.security.KeyPairGenerator.getInstance("RSA");
+        replacement.initialize(2048);
+        KeyPair nextPlatform = replacement.generateKeyPair();
+        gateway.save(new EpayGateway.Setup(1L, true, "V2", "https://other-pay.example.invalid", before.publicOrigin(),
+                before.merchantId(), "alipay", null, "", encode(nextPlatform.getPublic().getEncoded())));
+        assertThrows(IllegalArgumentException.class, () -> live.createOrder(2, product.id(), 2500));
+        var signedWithWrongKey = notification(order, "rotated-key");
+        signedWithWrongKey.put("sign", EpayGateway.sign(signedWithWrongKey, nextPlatform.getPrivate()));
+        assertFalse(live.applyVerifiedNotification(signedWithWrongKey));
+        assertTrue(live.applyVerifiedNotification(notification(order, "original-key")));
+        assertEquals(1, grants(2));
+    }
+
+    @Test
+    void v1CheckoutAndTimestampFreeCallbackUseTheKeyEncryptedWithTheOrder() throws Exception {
+        String originalKey = "local-v1-fixture-key-281034";
+        String rotatedKey = "local-rotated-fixture-112944";
+        var store = new EpaySettingsStore(jdbc, "test-local-settings-key");
+        store.initialize();
+        var gateway = new EpayGateway(new MockEnvironment(), store);
+        var draft = gateway.save(new EpayGateway.Setup(0L, false, "V1", "https://pay.example.invalid/host/submit.php",
+                "https://panel.example.invalid/", "10001", "qqpay", originalKey, null, null));
+        assertEquals("https://pay.example.invalid/host", draft.gatewayUrl());
+        assertTrue(draft.hasMerchantKey());
+        assertFalse(draft.hasMerchantPrivateKey());
+        assertFalse(draft.enabled());
+        assertFalse(store.read().payload().contains(originalKey));
+        assertFalse(com.alibaba.fastjson2.JSON.toJSONString(draft).contains(originalKey));
+
+        gateway = new EpayGateway(new MockEnvironment(), store);
+        gateway.save(new EpayGateway.Setup(1L, true, "V1", draft.gatewayUrl(), draft.publicOrigin(),
+                draft.merchantId(), draft.paymentType(), "", null, null));
+        var live = new TunnelShop(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), gateway, clock);
+        live.initializeTables();
+        var result = live.createOrder(2, product.id(), 2500);
+        var checkout = result.checkout();
+        assertEquals("https://pay.example.invalid/host/submit.php", checkout.action());
+        assertEquals("qqpay", checkout.fields().get("type"));
+        assertEquals("MD5", checkout.fields().get("sign_type"));
+        assertEquals(v1Signature(checkout.fields(), originalKey), checkout.fields().get("sign"));
+        assertFalse(checkout.fields().containsKey("timestamp"));
+        assertFalse(checkout.fields().containsValue(originalKey));
+        var stored = jdbc.queryForObject("SELECT verification_key FROM relay_shop_order_gateway WHERE order_id=?",
+                String.class, result.order().id());
+        assertNotNull(stored);
+        assertFalse(stored.contains(originalKey));
+
+        gateway.save(new EpayGateway.Setup(2L, false, "V1", draft.gatewayUrl(), draft.publicOrigin(),
+                draft.merchantId(), draft.paymentType(), rotatedKey, null, null));
+        var callback = new HashMap<>(Map.of("out_trade_no", result.order().id(), "trade_no", "v1-fixture-trade",
+                "trade_status", "TRADE_SUCCESS", "pid", "10001", "type", "qqpay", "money", "25.00", "sign_type", "MD5"));
+        callback.put("sign", v1Signature(callback, rotatedKey));
+        assertFalse(live.applyVerifiedNotification(callback));
+        callback.put("money", "0.25");
+        callback.put("sign", v1Signature(callback, originalKey));
+        assertFalse(live.applyVerifiedNotification(callback));
+        assertEquals(0, grants(2));
+        callback.put("money", "25.00");
+        callback.put("sign", v1Signature(callback, originalKey));
+
+        var mvc = MockMvcBuilders.standaloneSetup(new EpayShopController(live)).build();
+        for (int i = 0; i < 2; i++) {
+            var request = get(EpayGateway.NOTIFY_PATH);
+            callback.forEach(request::param);
+            mvc.perform(request).andExpect(status().isOk()).andExpect(content().string("success"));
+        }
+        assertEquals(1, grants(2));
+        assertEquals("PAID", live.orders(2).getFirst().state());
+    }
+
+    private static String v1Signature(Map<String, String> fields, String key) throws Exception {
+        String text = fields.entrySet().stream().filter(entry -> !entry.getKey().equals("sign")
+                        && !entry.getKey().equals("sign_type") && !entry.getValue().isEmpty())
+                .sorted(Map.Entry.comparingByKey()).map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(java.util.stream.Collectors.joining("&"));
+        return HexFormat.of().formatHex(MessageDigest.getInstance("MD5")
+                .digest((text + key).getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

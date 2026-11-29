@@ -36,6 +36,7 @@ const navigationSections: { label: string; items: MenuItem[] }[] = [
     { path: '/shop/orders', label: '我的订单', icon: 'list', audience: 'buyer' },
     { path: '/shop/admin/products', label: '套餐管理', icon: 'shop', audience: 'admin' },
     { path: '/shop/admin/orders', label: '订单管理', icon: 'list', audience: 'admin' },
+    { path: '/shop/admin/payment', label: '支付设置', icon: 'settings', audience: 'admin' },
   ] },
   { label: '用户与账户', items: [
     { path: '/user', label: '用户管理', audience: 'admin' },

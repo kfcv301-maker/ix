@@ -95,11 +95,14 @@ export default function ShopAdminPage() {
       <div className="console-page-heading">
         <div><h1>套餐管理</h1><p>给隧道设置套餐价格、有效期、流量和转发条数。</p></div>
         <div className="console-page-actions">
+          <Link className="console-page-link" to="/shop/admin/payment">支付设置</Link>
           <Link className="console-page-link" to="/shop/admin/orders">查看订单</Link>
           <Button color="primary" size="sm" isDisabled={busy || tunnels.length === 0} onPress={() => begin()}>添加套餐</Button>
         </div>
       </div>
-      {items !== null && !configured && <p role="status" className="rounded-xl border border-default-200 bg-content1 p-4 text-sm text-default-700">可以先建立套餐。易支付配置完成后，买家才能付款。</p>}
+      {items !== null && !configured && <p role="status" className="rounded-xl border border-default-200 bg-content1 p-4 text-sm text-default-700">
+        可以先建立套餐。完成支付设置后，买家即可下单。
+      </p>}
       {items !== null && tunnels.length === 0 && <p className="text-sm text-default-600">暂无可售隧道。请在 <Link className="text-primary underline" to="/tunnel">隧道管理</Link> 启用共享隧道并设置默认入口域名。</p>}
       {loadError && <p role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => void refresh()} className="underline">刷新</button></p>}
       {saved && <p className="text-sm text-success-700" role="status">套餐已保存。</p>}

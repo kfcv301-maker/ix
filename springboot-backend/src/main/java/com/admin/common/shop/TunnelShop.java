@@ -105,6 +105,13 @@ public class TunnelShop {
                     KEY idx_relay_shop_order_tunnel (user_id,tunnel_id,state,expires_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS relay_shop_order_gateway (
+                    order_id CHAR(32) NOT NULL PRIMARY KEY, merchant_id VARCHAR(32) NOT NULL,
+                    protocol VARCHAR(8) NOT NULL, payment_type VARCHAR(16) NOT NULL,
+                    verification_key TEXT NOT NULL, checkout_binding CHAR(64) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
     }
 
     public Catalog catalog() {
@@ -156,7 +163,10 @@ public class TunnelShop {
     }
 
     public Purchase createOrder(int userId, String productId, Integer expectedAmountFen) {
-        if (!schemaReady || !gateway.configured() || !validId(productId)) throw reject("当前商品不可购买");
+        if (!schemaReady || !validId(productId)) throw reject("当前商品不可购买");
+        EpayGateway.Settings payment = gateway.checkoutSettings();
+        if (payment == null) throw reject("当前商品不可购买");
+        EpayGateway.OrderVerifier verifier = payment.verifier();
         Order order = transaction.execute(tx -> {
             if (!lockActiveCustomer(userId)) throw reject("当前账号无法购买");
             Product advertised = product(productId);
@@ -177,8 +187,12 @@ public class TunnelShop {
                             + " AND expires_at>? ORDER BY created_at DESC LIMIT 1",
                     ORDER, userId, product.tunnelId(), now));
             if (existing != null) {
-                if (!product.id().equals(existing.productId()) || !gateway.merchant().equals(existing.merchant())) {
+                if (!product.id().equals(existing.productId()) || !verifier.merchant().equals(existing.merchant())) {
                     throw reject("这个隧道已有待付款订单，请先处理原订单");
+                }
+                EpayGateway.OrderVerifier previous = orderVerifier(existing.id());
+                if (previous == null || !verifier.binding().equals(previous.binding())) {
+                    throw reject("此订单的收款配置已变更。订单仍待确认时请联系管理员");
                 }
                 if (expectedAmountFen != null && expectedAmountFen != existing.amountFen()) {
                     throw reject("已有待付款订单，请从订单记录确认原金额后继续付款");
@@ -192,18 +206,33 @@ public class TunnelShop {
                     Integer.class, userId, now - ORDER_WINDOW_MS);
             if (recent == null || recent >= 12) throw reject("下单次数已达上限，请稍后再试");
             var created = new Order(newId(), userId, product.id(), product.tunnelId(), product.name(), product.amountFen(),
-                    product.durationDays(), product.trafficGb(), product.forwardLimit(), gateway.merchant(), null,
+                    product.durationDays(), product.trafficGb(), product.forwardLimit(), verifier.merchant(), null,
                     "PENDING", null, now, now + ORDER_LIFETIME_MS);
             jdbc.update("INSERT INTO relay_shop_order (" + ORDER_COLUMNS
                             + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     created.id(), userId, created.productId(), created.tunnelId(), created.productName(), created.amountFen(),
                     created.durationDays(), created.trafficGb(), created.forwardLimit(), created.merchant(), null,
                     created.state(), null, created.createdAt(), created.expiresAt());
+            jdbc.update("""
+                    INSERT INTO relay_shop_order_gateway
+                    (order_id,merchant_id,protocol,payment_type,verification_key,checkout_binding) VALUES (?,?,?,?,?,?)
+                    """, created.id(), verifier.merchant(), verifier.protocol().name(), verifier.channel(),
+                    gateway.storeOrderKey(verifier), verifier.binding());
             return created;
         });
         long now = clock.millis();
-        return new Purchase(order.view(now), gateway.checkout(order.id(), order.productName(),
+        return new Purchase(order.view(now), EpayGateway.checkout(payment, order.id(), order.productName(),
                 BigDecimal.valueOf(order.amountFen(), 2).toPlainString(), now / 1000));
+    }
+
+    private EpayGateway.OrderVerifier orderVerifier(String orderId) {
+        EpayGateway.OrderVerifier verifier = first(jdbc.query("""
+                SELECT merchant_id,protocol,payment_type,verification_key,checkout_binding
+                FROM relay_shop_order_gateway WHERE order_id=?
+                """, (rs, row) -> new EpayGateway.OrderVerifier(EpayGateway.Protocol.valueOf(rs.getString("protocol")),
+                rs.getString("merchant_id"), rs.getString("payment_type"), rs.getString("verification_key"),
+                rs.getString("checkout_binding")), orderId));
+        return verifier == null ? gateway.legacyVerifier() : gateway.readOrderKey(verifier);
     }
 
     public List<OrderView> orders(int userId) {
@@ -232,11 +261,17 @@ public class TunnelShop {
         String trade = fields.get("trade_no");
         String timestamp = fields.getOrDefault("timestamp", "");
         if (!validId(id) || trade == null || !trade.matches("[A-Za-z0-9_-]{1,64}")
-                || !timestamp.matches("[0-9]{10}") || !"TRADE_SUCCESS".equals(fields.get("trade_status"))
-                || !gateway.verify(fields)) return false;
+                || !"TRADE_SUCCESS".equals(fields.get("trade_status"))) return false;
+        EpayGateway.OrderVerifier verifier = orderVerifier(id);
+        if (!EpayGateway.verify(verifier, fields)) return false;
 
-        long issued = Long.parseLong(timestamp) * 1000;
         long now = clock.millis();
+        // The V1 callback may omit the payment time. Treat late undated payments
+        // as reviewable receipts using the time the panel first saw the callback.
+        long issued;
+        if (timestamp.isEmpty() && verifier.protocol() == EpayGateway.Protocol.V1) issued = now;
+        else if (timestamp.matches("[0-9]{10}")) issued = Long.parseLong(timestamp) * 1000;
+        else return false;
         if (issued > now + CLOCK_SKEW_MS) return false;
         Long paidAt = paidAt(fields.get("endtime"), issued);
         if (paidAt == null || paidAt > issued + CLOCK_SKEW_MS) return false;
@@ -245,7 +280,7 @@ public class TunnelShop {
             result = transaction.execute(tx -> {
                 Order order = first(jdbc.query("SELECT " + ORDER_COLUMNS
                         + " FROM relay_shop_order WHERE id=? FOR UPDATE", ORDER, id));
-                if (order == null || !gateway.merchant().equals(order.merchant())
+                if (order == null || !verifier.merchant().equals(order.merchant())
                         || !sameAmount(fields.get("money"), order.amountFen()) || issued < order.createdAt() - CLOCK_SKEW_MS
                         || paidAt < order.createdAt() - CLOCK_SKEW_MS) return PaymentResult.REJECTED;
                 if (order.trade() != null) {

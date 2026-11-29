@@ -48,3 +48,31 @@ export const getManagedShopProducts = () =>
 export const saveManagedShopProduct = (data: Omit<ManagedShopProduct, 'id' | 'currency'> & { id?: string }) =>
   Network.post<ManagedShopProduct>('/shop/admin/products/save', data);
 export const getManagedShopOrders = () => Network.post<ManagedShopOrder[]>('/shop/admin/orders');
+
+export type EpayProtocol = 'V1' | 'V2';
+
+export interface ShopPaymentFields {
+  protocol: EpayProtocol;
+  revision: number;
+  enabled: boolean;
+  gatewayUrl: string;
+  publicOrigin: string;
+  merchantId: string;
+  paymentType: string;
+}
+
+export interface ShopPaymentStatus extends ShopPaymentFields {
+  source: 'none' | 'environment' | 'panel' | 'unavailable';
+  configurable: boolean;
+  hasMerchantKey: boolean;
+  hasMerchantPrivateKey: boolean;
+  hasPlatformPublicKey: boolean;
+  notifyUrl: string;
+}
+
+export const getShopPaymentSettings = () => Network.post<ShopPaymentStatus>('/shop/admin/payment');
+export const saveShopPaymentSettings = (data: ShopPaymentFields & {
+  merchantKey: string;
+  merchantPrivateKey: string;
+  platformPublicKey: string;
+}) => Network.post<ShopPaymentStatus>('/shop/admin/payment/save', data);
