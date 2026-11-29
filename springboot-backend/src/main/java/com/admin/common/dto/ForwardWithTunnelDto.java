@@ -111,4 +111,6 @@ public class ForwardWithTunnelDto {
     private String syncOperation;
     private String syncState;
     private String syncError;
+    private Integer syncCompleted;
+    private Integer syncTotal;
 }
