@@ -8,6 +8,7 @@ import com.alibaba.fastjson2.JSONObject;
 import org.apache.commons.lang3.StringUtils;
 import org.aspectj.apache.bcel.generic.RET;
 
+import java.util.List;
 import java.util.Objects;
 
 public class GostUtil {
@@ -144,13 +145,21 @@ public class GostUtil {
     }
 
     public static GostDto UpdateService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr, Integer fow_type, Tunnel tunnel, String strategy, String interfaceName, JSONObject policy, Integer proxyProtocol) {
+        return UpdateService(node_id, name, in_port, limiter, remoteAddr, fow_type, tunnel, strategy,
+                interfaceName, policy, proxyProtocol, List.of("tcp", "udp"));
+    }
+
+    public static GostDto UpdateService(Long node_id, String name, Integer in_port, Integer limiter, String remoteAddr,
+                                         Integer fow_type, Tunnel tunnel, String strategy, String interfaceName,
+                                         JSONObject policy, Integer proxyProtocol, List<String> protocols) {
         normalizeProxyProtocol(proxyProtocol);
         GostDto unsupported = checkPolicySupport(node_id, policy);
         if (unsupported != null) return unsupported;
-        unsupported = CheckForwardProxyProtocolSupport(node_id, proxyProtocol);
-        if (unsupported != null) return unsupported;
+        if (protocols.contains("tcp")) {
+            unsupported = CheckForwardProxyProtocolSupport(node_id, proxyProtocol);
+            if (unsupported != null) return unsupported;
+        }
         JSONArray services = new JSONArray();
-        String[] protocols = {"tcp", "udp"};
         for (String protocol : protocols) {
             JSONObject service = createServiceConfig(name, in_port, limiter, remoteAddr, protocol, fow_type, tunnel, strategy, interfaceName);
             applyUserPolicy(service, policy);

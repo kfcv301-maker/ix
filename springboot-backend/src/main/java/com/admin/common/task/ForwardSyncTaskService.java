@@ -7,6 +7,7 @@ import com.admin.common.lang.R;
 import com.admin.common.service.ForwardPortReservationService;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.TunnelIngressNodeResolver;
+import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.Forward;
 import com.admin.entity.ForwardSyncTask;
 import com.admin.entity.Tunnel;
@@ -25,12 +26,14 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationAdapter;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -59,6 +62,13 @@ public class ForwardSyncTaskService {
     private static final String OPERATION_RESUME = "resume";
     private static final String OPERATION_DELETE = "delete";
     private static final String OPERATION_CLEANUP = "cleanup";
+    public static final String OPERATION_RETARGET = "retarget";
+    private static final long WAIT_FOR_CONNECTION = Long.MAX_VALUE;
+    private final Object[] endpointLocks = new Object[512];
+
+    public ForwardSyncTaskService() {
+        Arrays.setAll(endpointLocks, index -> new Object());
+    }
     private static final String TASK_PENDING = "pending";
     private static final String TASK_RUNNING = "running";
     private static final String TASK_SUCCEEDED = "succeeded";
@@ -227,6 +237,30 @@ public class ForwardSyncTaskService {
         if (pending == 0) com.admin.common.utils.WebSocketServer.closeNodeSession(nodeId);
     }
 
+    public boolean hasPendingRetarget(Long forwardId) {
+        return forwardSyncTaskMapper.countPendingRetarget(forwardId) != 0;
+    }
+
+    /** The caller holds the owner and forward locks used by the normal edit path. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public R retarget(Forward forward, String destination, Set<Long> ingressIds, String serviceName) {
+        long now = System.currentTimeMillis();
+        if (!forwardService.update(null, new UpdateWrapper<Forward>().eq("id", forward.getId())
+                .set("remote_addr", destination).set("status", ForwardStatus.ACTIVE).set("updated_time", now))) {
+            return R.err("保存转发目标失败");
+        }
+        forwardSyncTaskMapper.deleteRetargetForForward(forward.getId());
+        String operationId = UUID.randomUUID().toString();
+        for (Long nodeId : ingressIds) {
+            ForwardSyncTask task = newTask(operationId, forward, nodeId, ENDPOINT_INGRESS,
+                    OPERATION_RETARGET, serviceName, ForwardStatus.ACTIVE, now);
+            if (WebSocketServer.nodeConnectionIdentity(nodeId) == null) task.setNextRetryTime(WAIT_FOR_CONNECTION);
+            if (forwardSyncTaskMapper.insert(task) != 1) throw new IllegalStateException("保存入口同步任务失败");
+        }
+        dispatchAfterCommit(operationId);
+        return queued("目标已保存，在线入口正在同步，离线入口将在重新连接后补发", operationId, ingressIds.size());
+    }
+
     /**
      * Entitlement enforcement may supersede a half-finished manual resume.
      * It never marks the forward paused until every endpoint has acknowledged
@@ -303,6 +337,7 @@ public class ForwardSyncTaskService {
             return R.err("更新转发同步状态失败");
         }
 
+        forwardSyncTaskMapper.deleteRetargetForForward(forwardId);
         List<ForwardSyncTask> tasks = new ArrayList<>();
         for (Long nodeId : ingressNodeIds) {
             tasks.add(newTask(operationId, forward, nodeId, ENDPOINT_INGRESS, operation,
@@ -318,20 +353,22 @@ public class ForwardSyncTaskService {
             }
         }
 
-        // afterCommit still has the original connection/session bound. Claim
-        // on a worker so its write commits before an endpoint worker reads it.
-        runAfterCommit(() -> {
-            try {
-                forwardSyncTaskExecutor.dispatchOperation(operationId);
-            } catch (RuntimeException exception) {
-                // Leave rows pending; the scheduled dispatcher will retry.
-                log.warn("节点同步调度器繁忙，操作 {} 将由定时任务重试", operationId);
-            }
-        });
+        dispatchAfterCommit(operationId);
         String message = OPERATION_DELETE.equals(operation)
                 ? "已进入删除同步队列，等待所有节点确认清理"
                 : "已进入节点同步队列";
         return queued(message, operationId, tasks.size());
+    }
+
+    private void dispatchAfterCommit(String operationId) {
+        // Claim on a worker, outside the committing transaction.
+        runAfterCommit(() -> {
+            try {
+                forwardSyncTaskExecutor.dispatchOperation(operationId);
+            } catch (RuntimeException exception) {
+                log.warn("节点同步调度器繁忙，操作 {} 将由定时任务重试", operationId);
+            }
+        });
     }
 
     /** Called only by the bounded executor after a database claim. */
@@ -343,8 +380,22 @@ public class ForwardSyncTaskService {
         if (task == null || !TASK_RUNNING.equals(task.getTaskStatus())) {
             return;
         }
+        int stripe = Math.floorMod(Objects.hash(task.getForwardId(), task.getNodeId()), endpointLocks.length);
+        synchronized (endpointLocks[stripe]) {
+            // A newer target or a deletion can supersede the task while it waits.
+            ForwardSyncTask current = forwardSyncTaskMapper.selectById(taskId);
+            if (current != null && TASK_RUNNING.equals(current.getTaskStatus())) executeCurrentTask(current);
+        }
+    }
+
+    private void executeCurrentTask(ForwardSyncTask task) {
+        Long taskId = task.getId();
         long now = System.currentTimeMillis();
         try {
+            if (OPERATION_RETARGET.equals(task.getOperation())) {
+                executeRetarget(task, now);
+                return;
+            }
             if (OPERATION_CLEANUP.equals(task.getOperation())) {
                 executeCleanup(task, now);
                 return;
@@ -412,7 +463,11 @@ public class ForwardSyncTaskService {
 
     @Scheduled(cron = "0 45 3 * * ?")
     public void purgeCompletedTasks() {
-        forwardSyncTaskMapper.deleteCompletedOlderThan(System.currentTimeMillis() - COMPLETED_TASK_RETENTION_MILLIS);
+        long cutoff = System.currentTimeMillis() - COMPLETED_TASK_RETENTION_MILLIS;
+        forwardSyncTaskMapper.deleteCompletedOlderThan(cutoff);
+        for (String operationId : forwardSyncTaskMapper.selectSettledRetargets(cutoff, RETRY_BATCH_SIZE)) {
+            forwardSyncTaskMapper.deleteByOperationId(operationId);
+        }
     }
 
     /** Only active operations are included; completed history is kept out of list responses. */
@@ -438,9 +493,14 @@ public class ForwardSyncTaskService {
         long now = System.currentTimeMillis();
         List<ForwardSyncTask> ready = new ArrayList<>();
         for (ForwardSyncTask task : forwardSyncTaskMapper.selectByOperationId(operationId)) {
-            if (TASK_PENDING.equals(task.getTaskStatus()) && value(task.getNextRetryTime()) <= now) {
-                ready.add(task);
+            if (!TASK_PENDING.equals(task.getTaskStatus())) continue;
+            long retryTime = value(task.getNextRetryTime());
+            // Catch a connection that arrived between the request and its commit.
+            if (retryTime == WAIT_FOR_CONNECTION && WebSocketServer.nodeConnectionIdentity(task.getNodeId()) != null) {
+                forwardSyncTaskMapper.wakeRetarget(task.getId(), now);
+                retryTime = now;
             }
+            if (retryTime <= now) ready.add(task);
         }
         dispatch(ready);
     }
@@ -459,6 +519,82 @@ public class ForwardSyncTaskService {
                 forwardSyncTaskMapper.markRetry(task.getId(), "节点同步任务调度失败", now + 5_000L, now);
             }
         }
+    }
+
+    private void executeRetarget(ForwardSyncTask task, long now) {
+        Long nodeId = task.getNodeId();
+        Forward forward = forwardService.getById(task.getForwardId());
+        Tunnel tunnel = forward == null ? null : tunnelService.getById(forward.getTunnelId());
+        if (tunnel == null || !Objects.equals(tunnel.getType(), 1)
+                || !Objects.equals(forward.getStatus(), ForwardStatus.ACTIVE)
+                || !ingressNodeResolver.isIngressNode(tunnel, nodeId)) {
+            forwardSyncTaskMapper.markCancelled(task.getId(), now);
+            return;
+        }
+        String connection = WebSocketServer.nodeConnectionIdentity(nodeId);
+        if (connection == null) {
+            parkRetarget(task, now);
+            return;
+        }
+        String denied = resumeDeniedReason(forward, tunnel);
+        if (denied != null) {
+            self.queueSafetyPause(forward.getId());
+            return;
+        }
+        UserTunnel grant = findUserTunnel(forward);
+        String serviceName = forward.getId() + "_" + forward.getUserId() + "_" + (grant == null ? 0 : grant.getId());
+        Integer limiter = grant == null ? null : grant.getSpeedId();
+        var policy = userProtocolPolicyService.forForward(forward);
+        GostDto result = GostUtil.UpdateService(nodeId, serviceName, forward.getInPort(), limiter, forward.getRemoteAddr(),
+                tunnel.getType(), tunnel, forward.getStrategy(), forward.getInterfaceName(), policy, forward.getProxyProtocol());
+        if (isNotFound(result) && limiter == null && WebSocketServer.nodeConnectionIdentity(nodeId) != null) {
+            result = updateAvailableProtocols(task, forward, tunnel, grant, serviceName, policy);
+        }
+        if (isSuccess(result)) {
+            if (forwardSyncTaskMapper.markSucceeded(task.getId(), now) == 1) {
+                List<ForwardSyncTask> tasks = forwardSyncTaskMapper.selectByOperationId(task.getOperationId());
+                if (tasks.stream().noneMatch(t -> TASK_PENDING.equals(t.getTaskStatus()) || TASK_RUNNING.equals(t.getTaskStatus()))) {
+                    forwardSyncTaskMapper.deleteByOperationId(task.getOperationId());
+                }
+            }
+        } else if (WebSocketServer.nodeConnectionIdentity(nodeId) == null) {
+            parkRetarget(task, now);
+        } else {
+            String error = endpointError("更新入口目标", result);
+            forwardSyncTaskMapper.markRetry(task.getId(), error, nextRetryTime(task, now, error), now);
+        }
+    }
+
+    private void parkRetarget(ForwardSyncTask task, long now) {
+        if (forwardSyncTaskMapper.parkRetarget(task.getId(), now) == 1
+                && WebSocketServer.nodeConnectionIdentity(task.getNodeId()) != null) {
+            // Inventory may have completed just before we parked this row.
+            forwardSyncTaskMapper.wakeRetarget(task.getId(), now);
+        }
+    }
+
+    private GostDto updateAvailableProtocols(ForwardSyncTask task, Forward forward, Tunnel tunnel,
+                                             UserTunnel grant, String serviceName, com.alibaba.fastjson2.JSONObject policy) {
+        Long nodeId = task.getNodeId();
+        GostDto result = null;
+        for (String protocol : List.of("tcp", "udp")) {
+            result = GostUtil.UpdateService(nodeId, serviceName, forward.getInPort(), null, forward.getRemoteAddr(),
+                    tunnel.getType(), tunnel, forward.getStrategy(), forward.getInterfaceName(), policy,
+                    forward.getProxyProtocol(), List.of(protocol));
+            String name = "service " + serviceName + "_" + protocol;
+            if (result != null && (name + " not found").equals(result.getMsg())) {
+                String legacyError = userTunnelAliasService.removeLegacyOnNode(nodeId, forward, tunnel, grant, true);
+                if (legacyError != null) {
+                    result.setMsg(legacyError);
+                    return result;
+                }
+                result = GostUtil.AddMissingService(nodeId, serviceName, forward.getInPort(), null, forward.getRemoteAddr(),
+                        tunnel.getType(), tunnel, forward.getStrategy(), forward.getInterfaceName(), policy,
+                        "tcp".equals(protocol), "udp".equals(protocol), forward.getProxyProtocol());
+            }
+            if (!isSuccess(result)) return result;
+        }
+        return result;
     }
 
     private String executeEndpoint(ForwardSyncTask task, Forward forward) {

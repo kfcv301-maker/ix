@@ -88,9 +88,11 @@ interface Forward {
   entryDomain?: string;
   entryAddressMode?: EntryAddressMode;
   inx?: number;
-  syncOperation?: 'pause' | 'resume' | 'delete';
+  syncOperation?: 'pause' | 'resume' | 'delete' | 'retarget';
   syncState?: 'syncing' | 'partial';
   syncError?: string;
+  syncCompleted?: number;
+  syncTotal?: number;
 }
 
 interface Tunnel {
@@ -402,7 +404,7 @@ export default function ForwardPage() {
     loadData();
   }, []);
 
-  const pendingCount = forwards.filter(forward => forward.status === 2 || forward.status === 3).length;
+  const pendingCount = forwards.filter(forward => forward.syncOperation === 'retarget' || forward.status === 2 || forward.status === 3).length;
   const hasPending = pendingCount > 0;
 
   useEffect(() => {
@@ -872,7 +874,7 @@ export default function ForwardPage() {
       }
       
       if (res.code === 0) {
-        toast.success(isEdit ? '修改成功' : (res.data?.forwardId ? res.msg : '创建成功'));
+        toast.success(isEdit ? (res.msg === '操作成功' ? '修改成功' : res.msg) : (res.data?.forwardId ? res.msg : '创建成功'));
         setModalOpen(false);
         loadData();
       } else {
@@ -1490,7 +1492,11 @@ export default function ForwardPage() {
 
   // 渲染转发卡片
   const renderForwardCard = (forward: Forward, listeners?: any) => {
-    const statusDisplay = forwardStatusDisplay(forward.status, forward.syncError);
+    const statusDisplay = forwardStatusDisplay(
+      forward.status, forward.syncError,
+      forward.syncOperation === 'retarget' && forward.syncTotal != null
+        ? { completed: forward.syncCompleted ?? 0, total: forward.syncTotal } : undefined,
+    );
     const strategyDisplay = getStrategyDisplay(forward.strategy);
     const entryAddress = getForwardEntryAddress(forward);
     
@@ -1834,9 +1840,9 @@ export default function ForwardPage() {
 
 <ConsoleStats items={[
           { label: '全部规则', value: forwards.length, detail: '当前账户可管理的转发' },
-          { label: '正常运行', value: forwards.filter(item => item.status === 1).length, detail: '已完成同步', tone: 'success' },
+          { label: '正常运行', value: forwards.filter(item => item.status === 1 && item.syncOperation !== 'retarget').length, detail: '已完成同步', tone: 'success' },
           { label: '已暂停', value: forwards.filter(item => item.status === 0).length, detail: '保留规则配置' },
-          { label: '需要关注', value: forwards.filter(item => ![0, 1].includes(item.status)).length, detail: '异常或正在同步', tone: 'warning' },
+          { label: '需要关注', value: forwards.filter(item => item.syncOperation === 'retarget' || ![0, 1].includes(item.status)).length, detail: '异常或正在同步', tone: 'warning' },
         ]}/>
         <div className="console-toolbar">
           <ConsoleSearch value={forwardSearch} onChange={setForwardSearch} placeholder="搜索规则、入口、目标或用户…"/>
@@ -1869,7 +1875,11 @@ export default function ForwardPage() {
               <table className="console-table"><thead><tr>
                 {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>流量</th><th>负载策略</th><th>操作</th>
               </tr></thead><tbody>{pagedForwards.map(forward => {
-                const status = forwardStatusDisplay(forward.status, forward.syncError);
+                const status = forwardStatusDisplay(
+                  forward.status, forward.syncError,
+                  forward.syncOperation === 'retarget' && forward.syncTotal != null
+                    ? { completed: forward.syncCompleted ?? 0, total: forward.syncTotal } : undefined,
+                );
                 const entry = getForwardEntryAddress(forward);
                 return <tr key={forward.id}>
                   {bulkSelectionMode && <td><input type="checkbox" aria-label={`选择规则 ${forward.name}`} checked={bulkSelectedIds.has(forward.id)} disabled={bulkApplying || bulkModalOpen || operatingForwardIds.has(forward.id)} onChange={event => { const checked = event.target.checked; setBulkSelectedIds(previous => { const next = new Set(previous); if (checked) next.add(forward.id); else next.delete(forward.id); return next; }); }}/></td>}

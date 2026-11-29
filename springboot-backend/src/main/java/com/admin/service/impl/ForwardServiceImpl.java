@@ -17,6 +17,7 @@ import com.admin.common.utils.TcpPingDiagnosisParser;
 import com.admin.common.utils.WebSocketServer;
 import com.admin.common.utils.UserDiagnosisView;
 import com.admin.common.utils.TunnelForwardDiagnosisLimiter;
+import com.admin.common.utils.TunnelIngressNodeResolver;
 import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.mapper.TunnelEntryNodeMapper;
@@ -28,6 +29,7 @@ import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.alibaba.fastjson2.JSONObject;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -87,6 +89,9 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     @Resource
     @Lazy
     private ForwardSyncTaskService forwardSyncTaskService;
+
+    @Resource
+    private TunnelIngressNodeResolver ingressNodeResolver;
 
     @Resource
     private ForwardPortReservationService forwardPortReservationService;
@@ -188,9 +193,20 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             ForwardSyncSummary summary = syncSummaries.get(forward.getId());
             if (summary == null) continue;
             forward.setSyncOperation(summary.getOperation());
-            forward.setSyncState(summary.getRetriedTasks() != null && summary.getRetriedTasks() > 0
-                    ? "partial" : "syncing");
-            forward.setSyncError(summary.getLastError());
+            if (ForwardSyncTaskService.OPERATION_RETARGET.equals(summary.getOperation())) {
+                int remaining = summary.getPendingTasks() + summary.getRunningTasks();
+                forward.setSyncCompleted(summary.getTotalTasks() - remaining);
+                forward.setSyncTotal(summary.getTotalTasks());
+                forward.setSyncState(remaining < summary.getTotalTasks() ? "partial" : "syncing");
+            } else {
+                forward.setSyncState(summary.getRetriedTasks() != null && summary.getRetriedTasks() > 0
+                        ? "partial" : "syncing");
+            }
+            if (ForwardSyncTaskService.OPERATION_RETARGET.equals(summary.getOperation())) {
+                if (summary.getLastError() != null) forward.setSyncError("有入口尚未确认，面板将自动重试");
+            } else {
+                forward.setSyncError(summary.getLastError());
+            }
         }
 
         if (currentUser.getRoleId() != ADMIN_ROLE_ID) {
@@ -203,7 +219,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 forward.setEntryAddressMode(address.mode());
                 forward.setInterfaceName(null);
                 // Agent errors can embed private node addresses or credentials.
-                if (forward.getSyncError() != null) forward.setSyncError(
+                if (forward.getSyncError() != null && !ForwardSyncTaskService.OPERATION_RETARGET.equals(forward.getSyncOperation())) forward.setSyncError(
                         forward.getSyncError().toLowerCase(java.util.Locale.ROOT).contains("address already in use")
                                 ? "监听端口暂时被占用，系统正在自动重试，无需重复添加规则"
                                 : "节点同步尚未完成，请联系管理员检查");
@@ -289,6 +305,26 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         boolean portLayoutChanged = tunnelChanged
                 || !Objects.equals(updatedForward.getInPort(), existForward.getInPort())
                 || !Objects.equals(updatedForward.getOutPort(), existForward.getOutPort());
+        if (!portLayoutChanged && Objects.equals(tunnel.getType(), TUNNEL_TYPE_PORT_FORWARD)
+                && (Objects.equals(existForward.getStatus(), FORWARD_STATUS_ACTIVE)
+                    || Objects.equals(existForward.getStatus(), FORWARD_STATUS_ERROR))
+                && changesOnlyDestination(existForward, updatedForward)) {
+            Set<Long> ingressIds = ingressNodeResolver.resolveNodeIds(tunnel);
+            if (ingressIds.size() > 1 && !Objects.equals(existForward.getRemoteAddr(), updatedForward.getRemoteAddr())) {
+                return forwardSyncTaskService.retarget(existForward, updatedForward.getRemoteAddr(), ingressIds,
+                        buildServiceName(existForward.getId(), existForward.getUserId(), userTunnel));
+            }
+        }
+        if (forwardSyncTaskService.hasPendingRetarget(existForward.getId())) {
+            if (!portLayoutChanged && changesOnlyDestination(existForward, updatedForward)
+                    && Objects.equals(existForward.getRemoteAddr(), updatedForward.getRemoteAddr())) {
+                R result = R.ok();
+                result.setMsg("目标已保存，入口正在同步");
+                return result;
+            }
+            return R.err("目标正在同步，可再次修改目标地址。其他转发设置请在同步后调整");
+        }
+
         ForwardPortReservationService.ReservationLease reservation = null;
         if (portLayoutChanged) {
             reservation = forwardPortReservationService.reserve(updatedForward, tunnel);
@@ -1011,6 +1047,16 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * Resolves the optional VPS association without breaking older clients
      * that do not include the new field on an edit request.
      */
+    private boolean changesOnlyDestination(Forward before, Forward after) {
+        return Objects.equals(before.getName(), after.getName())
+                && Objects.equals(before.getVpsHostId(), after.getVpsHostId())
+                && Objects.equals(StringUtils.defaultIfBlank(before.getInterfaceName(), ""),
+                                  StringUtils.defaultIfBlank(after.getInterfaceName(), ""))
+                && Objects.equals(StringUtils.defaultIfBlank(before.getStrategy(), "fifo"),
+                                  StringUtils.defaultIfBlank(after.getStrategy(), "fifo"))
+                && GostUtil.normalizeProxyProtocol(before.getProxyProtocol()) == after.getProxyProtocol();
+    }
+
     private Long resolveVpsHostId(ForwardUpdateDto updateDto, Forward existForward) {
         if (Boolean.TRUE.equals(updateDto.getClearVpsHost())) {
             return null;

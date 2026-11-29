@@ -4,7 +4,15 @@ export function newForwardPath(tunnelId: number): string {
   return '/forward?' + new URLSearchParams({ [CREATE_FORWARD_TUNNEL]: String(tunnelId) });
 }
 
-export function forwardStatusDisplay(status: number, syncError?: string) {
+export function forwardStatusDisplay(
+  status: number,
+  syncError?: string,
+  targetSync?: { completed: number; total: number },
+) {
+  if (status === 1 && targetSync) {
+    const progress = targetSync.completed > 0 ? '部分入口已更新' : '等待入口同步';
+    return { color: 'warning', text: progress + ' · ' + targetSync.completed + '/' + targetSync.total } as const;
+  }
   switch (status) {
     case 1: return { color: 'success', text: '正常' } as const;
     case 0: return { color: 'warning', text: '已暂停' } as const;
