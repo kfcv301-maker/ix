@@ -16,7 +16,7 @@ export const shopOrderState: Record<ShopOrder['state'], string> = {
 export function openShopCheckout(checkout: { action: string; fields: Record<string, string> }) {
   const destination = new URL(checkout.action);
   if (destination.protocol !== 'https:' || destination.username || destination.password ||
-      !/^\/(?:[a-zA-Z0-9_-]+\/)*api\/pay\/submit$/.test(destination.pathname) || destination.search || destination.hash) {
+      !/^\/(?:[a-zA-Z0-9_-]+\/)*(?:submit\.php|api\/pay\/submit)$/.test(destination.pathname) || destination.search || destination.hash) {
     throw new Error('Invalid checkout destination');
   }
   const form = document.createElement('form');

@@ -2,10 +2,9 @@ import { Button } from '@heroui/button';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import {
-  getManagedShopOrders, getManagedShopProducts, saveManagedShopProduct,
-  type ManagedShopOrder, type ManagedShopProduct,
+  getManagedShopProducts, saveManagedShopProduct, type ManagedShopProduct,
 } from '@/api/commerce';
-import { parseYuanAmount, shopBenefits, shopOrderState, shopPrice } from '@/utils/shop';
+import { parseYuanAmount, shopBenefits, shopPrice } from '@/utils/shop';
 import { isAdmin } from '@/utils/auth';
 
 interface SellableTunnel { id: number; name: string }
@@ -25,17 +24,9 @@ const numberFields = [
   { key: 'forwardLimit', label: '转发条数' },
 ] as const;
 
-const reviewReasons: Record<string, string> = {
-  ORDER_EXPIRED: '订单过期后收到付款',
-  ACCOUNT_UNAVAILABLE: '账号已停用或删除',
-  TUNNEL_UNAVAILABLE: '隧道或默认入口域名不可用',
-  EXISTING_GRANT: '已有隧道授权，保留原授权',
-};
-
 export default function ShopAdminPage() {
   const admin = isAdmin();
   const [items, setItems] = useState<ManagedShopProduct[] | null>(null);
-  const [orders, setOrders] = useState<ManagedShopOrder[] | null>(null);
   const [tunnels, setTunnels] = useState<SellableTunnel[]>([]);
   const [configured, setConfigured] = useState(false);
   const [form, setForm] = useState<ProductForm | null>(null);
@@ -46,17 +37,14 @@ export default function ShopAdminPage() {
   const inFlight = useRef(false);
 
   const refresh = useCallback(async () => {
-    const [products, ordersReply] = await Promise.all([
-      getManagedShopProducts(), getManagedShopOrders(),
-    ]);
+    const products = await getManagedShopProducts();
     const loaded = products.code === 0 && Array.isArray(products.data?.products) && Array.isArray(products.data?.tunnels);
-    setLoadError(!loaded || ordersReply.code !== 0 ? '部分数据加载失败，请刷新后重试。' : '');
+    setLoadError(loaded ? '' : '套餐暂时无法加载，请刷新后重试。');
     if (loaded) {
       setItems(products.data.products);
       setConfigured(products.data.configured);
       setTunnels(products.data.tunnels);
     }
-    if (ordersReply.code === 0 && Array.isArray(ordersReply.data)) setOrders(ordersReply.data);
   }, []);
 
   useEffect(() => { if (admin) void refresh(); }, [admin, refresh]);
@@ -105,10 +93,16 @@ export default function ShopAdminPage() {
   return (
     <div className="space-y-6">
       <div className="console-page-heading">
-        <div><h1>套餐与订单</h1><p>给隧道设置套餐价格、有效期、流量和转发条数。</p></div>
-        <Button color="primary" size="sm" isDisabled={busy || tunnels.length === 0} onPress={() => begin()}>添加套餐</Button>
+        <div><h1>套餐管理</h1><p>给隧道设置套餐价格、有效期、流量和转发条数。</p></div>
+        <div className="console-page-actions">
+          <Link className="console-page-link" to="/shop/admin/payment">支付设置</Link>
+          <Link className="console-page-link" to="/shop/admin/orders">查看订单</Link>
+          <Button color="primary" size="sm" isDisabled={busy || tunnels.length === 0} onPress={() => begin()}>添加套餐</Button>
+        </div>
       </div>
-      {items !== null && !configured && <p role="status" className="rounded-xl border border-default-200 bg-content1 p-4 text-sm text-default-700">可以先建立套餐。易支付配置完成后，买家才能付款。</p>}
+      {items !== null && !configured && <p role="status" className="rounded-xl border border-default-200 bg-content1 p-4 text-sm text-default-700">
+        可以先建立套餐。完成支付设置后，买家即可下单。
+      </p>}
       {items !== null && tunnels.length === 0 && <p className="text-sm text-default-600">暂无可售隧道。请在 <Link className="text-primary underline" to="/tunnel">隧道管理</Link> 启用共享隧道并设置默认入口域名。</p>}
       {loadError && <p role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => void refresh()} className="underline">刷新</button></p>}
       {saved && <p className="text-sm text-success-700" role="status">套餐已保存。</p>}
@@ -158,22 +152,6 @@ export default function ShopAdminPage() {
               <div className="min-w-0"><p className="break-words font-medium">{item.name}</p><p className="text-sm text-default-600">{shopBenefits(item)} · {shopPrice(item.amountFen)}</p></div>
               <div className="flex items-center gap-3 text-sm"><span>{item.enabled ? '已上架' : '已下架'}</span>
                 <Button size="sm" variant="bordered" isDisabled={busy} onPress={() => begin(item)}>编辑</Button></div>
-            </li>)}
-          </ul>}
-      </section>
-      <section className="rounded-xl border border-default-200 bg-content1 p-5">
-        <div className="mb-3 flex items-center justify-between gap-2"><h2 className="font-semibold">近期订单</h2>
-          <Button size="sm" variant="bordered" onPress={() => void refresh()}>刷新</Button></div>
-        {orders === null ? <p className="text-sm text-default-600">正在加载订单…</p> :
-          orders.length === 0 ? <p className="text-sm text-default-600">暂无订单。</p> :
-          <ul className="divide-y divide-default-200">
-            {orders.map(order => <li key={order.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
-              <div className="min-w-0 space-y-1">
-                <p className="break-words font-medium">{order.productName} · {shopPrice(order.amountFen)}</p>
-                <p className="break-all text-xs text-default-600">{order.id} · 用户 #{order.userId} · {new Date(order.createdAt).toLocaleString()}</p>
-                {order.reviewReason && <p className="break-words text-xs text-warning-700">{reviewReasons[order.reviewReason] || '请核对订单和授权。'}</p>}
-              </div>
-              <span>{shopOrderState[order.state]}</span>
             </li>)}
           </ul>}
       </section>
