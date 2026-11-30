@@ -174,13 +174,17 @@ public class WebSocketServer extends TextWebSocketHandler {
 
                     publishNodeMetric(Long.valueOf(id), session, nodeMetric);
                 } else if (decryptedPayload.contains("requestId")) {
-                    log.info("收到消息: {}", decryptedPayload);
                     // 处理命令响应消息
                     try {
                         JSONObject responseJson = JSONObject.parseObject(decryptedPayload);
                         String requestId = responseJson.getString("requestId");
                         String responseMessage = responseJson.getString("message");
                         String responseType = responseJson.getString("type");
+                        if ("GetOutboundRoutesResponse".equals(responseType)) {
+                            log.debug("收到节点 {} 出站路由统计", id);
+                        } else {
+                            log.info("收到消息: {}", decryptedPayload);
+                        }
                         JSONObject responseData = responseJson.getJSONObject("data");
                         
                         if (requestId != null) {
@@ -188,7 +192,8 @@ public class WebSocketServer extends TextWebSocketHandler {
 
                             if (future != null) {
                                 GostDto result = new GostDto();
-                                
+                                result.setResponseType(responseType);
+
                                 // 根据响应类型处理不同的数据
                                 if ("PingResponse".equals(responseType) && responseData != null) {
                                     // 特殊处理ping响应，将完整的响应数据返回

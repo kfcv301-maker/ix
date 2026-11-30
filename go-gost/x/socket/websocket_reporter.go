@@ -769,6 +769,9 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 	response.RequestId = cmd.RequestId
 
 	switch cmd.Type {
+	case "GetOutboundRoutes":
+		response.Type = "GetOutboundRoutesResponse"
+		response.Data, err = getOutboundRoutes(cmd.Data)
 	case "NodeRuntimeConfigCapabilities":
 		response.Type = "NodeRuntimeConfigCapabilitiesResponse"
 		response.Data = map[string]any{"nodeRuntimeConfig": 1, "hotApply": []string{"ddns"}}
@@ -852,7 +855,7 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 	}
 
 	// 发送响应
-	if err == nil && cmd.Type != "UserProtocolPolicyCapabilities" && cmd.Type != "ForwardProxyProtocolCapabilities" && cmd.Type != "NodeRuntimeConfigCapabilities" && cmd.Type != "SetNodeRuntimeConfig" && cmd.Type != "SetProtocol" {
+	if err == nil && cmd.Type != "GetOutboundRoutes" && cmd.Type != "UserProtocolPolicyCapabilities" && cmd.Type != "ForwardProxyProtocolCapabilities" && cmd.Type != "NodeRuntimeConfigCapabilities" && cmd.Type != "SetNodeRuntimeConfig" && cmd.Type != "SetProtocol" {
 		err = saveConfig()
 	}
 	if err != nil {

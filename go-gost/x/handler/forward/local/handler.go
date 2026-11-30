@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"net"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	ctxvalue "github.com/go-gost/x/ctx"
 	xnet "github.com/go-gost/x/internal/net"
 	"github.com/go-gost/x/internal/util/forwarder"
+	"github.com/go-gost/x/internal/util/outbound"
 	"github.com/go-gost/x/internal/util/sniffing"
 	tls_util "github.com/go-gost/x/internal/util/tls"
 	rate_limiter "github.com/go-gost/x/limiter/rate"
@@ -184,51 +184,36 @@ func (h *forwardHandler) Handle(ctx context.Context, conn net.Conn, opts ...hand
 		}
 	}
 
-	target := &chain.Node{}
-	if h.hop != nil {
-		target = h.hop.Select(ctx,
-			hop.ProtocolSelectOption(proto),
-		)
-	}
-	if target == nil {
-		err := errors.New("node not available")
-		return err
-	}
-
-	addr := target.Addr
-	if opts := target.Options(); opts != nil {
-		switch opts.Network {
-		case "unix":
-			network = opts.Network
-		default:
-			if _, _, err := net.SplitHostPort(addr); err != nil {
-				addr += ":0"
+	dial := func(ctx context.Context, target *chain.Node) (net.Conn, error) {
+		addr := target.Addr
+		dialNetwork := network
+		if opts := target.Options(); opts != nil {
+			switch opts.Network {
+			case "unix":
+				dialNetwork = opts.Network
+			default:
+				if _, _, err := net.SplitHostPort(addr); err != nil {
+					addr += ":0"
+				}
 			}
 		}
+		ro.Network, ro.Host = dialNetwork, addr
+		var buf bytes.Buffer
+		cc, err := h.options.Router.Dial(ctxvalue.ContextWithBuffer(ctx, &buf), dialNetwork, addr)
+		ro.Route = buf.String()
+		return cc, err
 	}
-
-	ro.Network = network
-	ro.Host = addr
-
-	var buf bytes.Buffer
-	cc, err := h.options.Router.Dial(ctxvalue.ContextWithBuffer(ctx, &buf), network, addr)
-	ro.Route = buf.String()
+	_, cc, route, err := outbound.Dial(ctx, h.hop, network, dial, hop.ProtocolSelectOption(proto))
 	if err != nil {
-		// TODO: the router itself may be failed due to the failed node in the router,
-		// the dead marker may be a wrong operation.
-		if marker := target.Marker(); marker != nil {
-			marker.Mark()
-		}
 		return err
-	}
-	if marker := target.Marker(); marker != nil {
-		marker.Reset()
 	}
 	defer cc.Close()
-	if err := h.writeProxyProtocol(ctx, network, conn, cc); err != nil {
+	if err := h.writeProxyProtocol(ctx, ro.Network, conn, cc); err != nil {
 		return err
 	}
 
+	cc, done := outbound.Meter(cc, route)
+	defer done()
 	xnet.Transport(conn, cc)
 
 	return nil

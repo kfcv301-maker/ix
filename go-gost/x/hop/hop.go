@@ -128,6 +128,10 @@ func (p *chainHop) Nodes() []*chain.Node {
 }
 
 func (p *chainHop) Select(ctx context.Context, opts ...hop.SelectOption) *chain.Node {
+	return p.SelectExcept(ctx, nil, opts...)
+}
+
+func (p *chainHop) SelectExcept(ctx context.Context, excluded map[string]struct{}, opts ...hop.SelectOption) *chain.Node {
 	var options hop.SelectOptions
 	for _, opt := range opts {
 		opt(&options)
@@ -144,6 +148,9 @@ func (p *chainHop) Select(ctx context.Context, opts ...hop.SelectOption) *chain.
 	var nodes []*chain.Node
 	for _, node := range p.Nodes() {
 		if node == nil {
+			continue
+		}
+		if _, attempted := excluded[node.Addr]; attempted {
 			continue
 		}
 		// node level bypass
@@ -181,7 +188,7 @@ func (p *chainHop) Select(ctx context.Context, opts ...hop.SelectOption) *chain.
 		return nodes[0]
 	}
 
-	sort.Slice(nodes, func(i, j int) bool {
+	sort.SliceStable(nodes, func(i, j int) bool {
 		return nodes[i].Options().Priority > nodes[j].Options().Priority
 	})
 

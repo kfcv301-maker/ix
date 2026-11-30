@@ -30,6 +30,7 @@ import (
 	hop_parser "github.com/go-gost/x/config/parsing/hop"
 	logger_parser "github.com/go-gost/x/config/parsing/logger"
 	selector_parser "github.com/go-gost/x/config/parsing/selector"
+	"github.com/go-gost/x/internal/util/outbound"
 	tls_util "github.com/go-gost/x/internal/util/tls"
 	cache_limiter "github.com/go-gost/x/limiter/traffic/cache"
 	"github.com/go-gost/x/metadata"
@@ -346,10 +347,30 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 		return nil, fmt.Errorf("unknown handler: %s", cfg.Handler.Type)
 	}
 
+	var routes *outbound.Routes
 	if forwarder, ok := h.(handler.Forwarder); ok {
 		hop, err := parseForwarder(cfg.Forwarder, log)
 		if err != nil {
 			return nil, err
+		}
+		protocol := outbound.ManagedProtocol(cfg.Name, cfg.Handler.Type)
+		if protocol != "" && cfg.Forwarder != nil && cfg.Forwarder.Name == "" &&
+			cfg.Forwarder.Hop == "" && len(cfg.Forwarder.Nodes) > 0 {
+			// A relay serves both transports. Separate selectors so a UDP dial
+			// cannot clear a TCP failure or inherit TCP cooldown.
+			var udpHop = hop
+			if protocol == "relay" {
+				udpHop, err = parseForwarder(cfg.Forwarder, log)
+				if err != nil {
+					return nil, err
+				}
+			}
+			strategy := "round"
+			if cfg.Forwarder.Selector != nil {
+				strategy = cfg.Forwarder.Selector.Strategy
+			}
+			routes = outbound.New(cfg.Name, protocol, strategy, hop, udpHop)
+			hop = routes
 		}
 		forwarder.Forward(hop)
 	}
@@ -374,6 +395,7 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	}
 
 	s := xservice.NewService(cfg.Name, ln, h,
+		xservice.OutboundRoutesOption(routes),
 		xservice.UserProtocolPolicyOption(userPolicy),
 		xservice.AdmissionOption(xadmission.AdmissionGroup(admissions...)),
 		xservice.PreUpOption(preUp),

@@ -1,6 +1,7 @@
 import { ConsoleHeading, ConsoleIcon, ConsoleSearch, ConsoleEmpty } from '@/components/console-ui';
 import { NodeIpHistoryModal, useNodeIpSummaries } from '@/components/node-ip-history';
 import { NodeAirportSyncModal } from '@/components/node-airport-sync';
+import { NodeOutboundRoutesModal } from '@/components/node-outbound-routes';
 import { NodeGroupsModal, useNodeGroups } from '@/components/node-groups';
 import { useState, useEffect, useRef } from "react";
 import { Card, CardBody } from "@heroui/card";
@@ -171,6 +172,8 @@ export default function NodePage() {
   const canManageNode = (node: Node) => isAdministrator || node.canManage === true;
   const [ipHistoryNodeId, setIpHistoryNodeId] = useState<number | null>(null);
   const [airportSyncNodeId, setAirportSyncNodeId] = useState<number | null>(null);
+  const [outboundNodeId, setOutboundNodeId] = useState<number | null>(null);
+  const outboundNode = isAdministrator ? nodeList.find(node => node.id === outboundNodeId) : undefined;
   const { summaries: ipSummaries, unavailable: ipSummaryUnavailable } = useNodeIpSummaries(isAdministrator && nodeList.length > 0);
   const visibleNodes = nodeList.filter(node => {
     if(isAdministrator && nodeGroup!=='all') {
@@ -1005,7 +1008,10 @@ export default function NodePage() {
                   <span className="monitor-version">{node.version ? `v${node.version.replace(/^v/, '')}` : '版本未知'}{online && !info ? ' · 等待上报' : ''}</span>
                   {isAdministrator&&<small className="text-default-500">{nodeGroups.find(g=>g.nodeIds.includes(node.id))?.name||'未分组'}</small>}
                   {isAdministrator && <button className="ip-history-link" onClick={() => setIpHistoryNodeId(node.id)} aria-label={`查看 ${node.name} 的 IP 变化记录`}><ConsoleIcon name="globe" size={12}/>IP 记录 · {ipSummaryUnavailable ? '暂未获取' : ipSummaries[node.id]?.baselineAt ? `今日 ${ipSummaries[node.id].todayChanges} 次变化` : '等待观测'}</button>}
-                  {isAdministrator && <button className="ip-history-link" onClick={() => setAirportSyncNodeId(node.id)} aria-label={`管理 ${node.name} 的机场同步`}>机场同步</button>}
+                  {isAdministrator && <div className="flex flex-wrap gap-x-3">
+                    <button className="ip-history-link" onClick={() => setAirportSyncNodeId(node.id)} aria-label={`管理 ${node.name} 的机场同步`}>机场同步</button>
+                    <button className="ip-history-link" onClick={() => setOutboundNodeId(node.id)} aria-label={`查看 ${node.name} 的出站路由`}>出站路由</button>
+                  </div>}
                 </div>
                 <div className="monitor-resource" role="cell" data-label="CPU"><strong>{info ? `${info.cpuUsage.toFixed(1)}%` : '—'}</strong><Progress aria-label={`${node.name} CPU 使用率`} value={info?.cpuUsage || 0} color={getProgressColor(info?.cpuUsage || 0, !info)} size="sm" className="monitor-progress"/><small>{info?.cpuCores ? `${info.cpuCores} 核` : '—'}</small></div>
                 <div className="monitor-resource" role="cell" data-label="内存"><strong>{info ? `${info.memoryUsage.toFixed(1)}%` : '—'}</strong><Progress aria-label={`${node.name} 内存使用率`} value={info?.memoryUsage || 0} color={getProgressColor(info?.memoryUsage || 0, !info)} size="sm" className="monitor-progress"/><small>{info?.memoryTotal ? formatCapacity(info.memoryTotal) : '—'}</small></div>
@@ -1022,6 +1028,8 @@ export default function NodePage() {
 
         <NodeIpHistoryModal node={isAdministrator ? nodeList.find(node => node.id === ipHistoryNodeId) || null : null} onClose={() => setIpHistoryNodeId(null)}/>
         <NodeAirportSyncModal node={isAdministrator ? nodeList.find(node => node.id === airportSyncNodeId) || null : null} onClose={() => setAirportSyncNodeId(null)}/>
+
+        {outboundNode && <NodeOutboundRoutesModal key={outboundNode.id} node={outboundNode} onClose={() => setOutboundNodeId(null)} />}
 
         {/* 展开后的实时曲线，不写入数据库；保存当前页面会话内最近 3 分钟。 */}
         <Modal

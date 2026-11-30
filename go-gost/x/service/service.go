@@ -26,12 +26,14 @@ import (
 	"github.com/go-gost/core/service"
 	ctxvalue "github.com/go-gost/x/ctx"
 	xnet "github.com/go-gost/x/internal/net"
+	"github.com/go-gost/x/internal/util/outbound"
 	xmetrics "github.com/go-gost/x/metrics"
 	xstats "github.com/go-gost/x/observer/stats"
 	"github.com/rs/xid"
 )
 
 type options struct {
+	outboundRoutes *outbound.Routes
 	admission      admission.Admission
 	recorders      []recorder.RecorderObject
 	preUp          []string
@@ -332,6 +334,16 @@ func (s *defaultService) Serve() error {
 			}
 		}()
 	}
+}
+
+func OutboundRoutesOption(routes *outbound.Routes) Option {
+	return func(o *options) {
+		o.outboundRoutes = routes
+	}
+}
+
+func (s *defaultService) OutboundRoutes() *outbound.Routes {
+	return s.options.outboundRoutes
 }
 
 func (s *defaultService) Status() *Status {

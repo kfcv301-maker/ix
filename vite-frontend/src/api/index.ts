@@ -56,6 +56,29 @@ export const getRealtimeNodes = () => Network.post<RealtimeNode[]>("/realtime/no
 export const createNode = (data: any) => Network.post("/node/create", data);
 export const getNodeList = () => Network.post("/node/list");
 export const getMonitorNodeList = () => Network.post("/node/monitor/list");
+
+export interface NodeOutboundRoute {
+  forwardId: number;
+  forwardName?: string;
+  editable?: boolean;
+  service: string;
+  protocol: 'tcp' | 'udp';
+  position: number;
+  address: string;
+  strategy: 'fifo' | 'rand' | 'round' | 'hash';
+  uploadBytes: string;
+  downloadBytes: string;
+  active: number;
+  lastDial: number;
+}
+
+export interface NodeOutboundPage {
+  routes: NodeOutboundRoute[];
+  nextOffset?: number;
+}
+
+export const getNodeOutboundRoutes = (nodeId: number, offset: number) =>
+  Network.post<NodeOutboundPage>('/node/outbound-routes', { nodeId, offset });
 export interface AirportSyncSettings {
   nodeId: number; enabled: boolean; endpoint: string; bindingId: string; hasToken: boolean;
   connectionProfileId: string;

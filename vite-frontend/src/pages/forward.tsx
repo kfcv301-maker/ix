@@ -241,6 +241,7 @@ export default function ForwardPage() {
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
+  const [openOutboundSettings, setOpenOutboundSettings] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const submitBusyRef = useRef(false);
   const createRequests = useRef(createForwardRequestCache());
@@ -701,6 +702,7 @@ export default function ForwardPage() {
   const handleAdd = (sourceHost?: VpsHost, requestedTunnel?: Tunnel) => {
     const initialTunnel = requestedTunnel ?? (tunnels.length === 1 ? tunnels[0] : null);
     setIsEdit(false);
+    setOpenOutboundSettings(false);
     setForm({
       name: '',
       tunnelId: initialTunnel ? Number(initialTunnel.id) : null,
@@ -720,7 +722,7 @@ export default function ForwardPage() {
   };
 
   // 编辑转发
-  const handleEdit = (forward: Forward) => {
+  const handleEdit = (forward: Forward, fromOutboundRoutes = false) => {
     // API payloads may encode IDs as either numbers or strings. Normalize the
     // selected key so HeroUI can find the matching SelectItem reliably.
     const tunnelId = Number(forward.tunnelId);
@@ -729,6 +731,7 @@ export default function ForwardPage() {
       : Number(forward.vpsHostId);
     const selected = tunnels.find((tunnel) => String(tunnel.id) === String(forward.tunnelId));
     setIsEdit(true);
+    setOpenOutboundSettings(fromOutboundRoutes);
     setForm({
       id: forward.id,
       userId: forward.userId,
@@ -754,14 +757,19 @@ export default function ForwardPage() {
     const search = new URLSearchParams(location.search);
     const tunnelId = search.get(CREATE_FORWARD_TUNNEL);
     const hostId = search.get('vpsHostId');
-    if (tunnelId === null && hostId === null) {
+    const editId = search.get('editForwardId');
+    if (tunnelId === null && hostId === null && editId === null) {
       handledLaunchRef.current = null;
       return;
     }
-    if (loading || tunnelReadError || handledLaunchRef.current === location.search) return;
+    if (loading || tunnelReadError || (editId !== null && forwardReadError) || handledLaunchRef.current === location.search) return;
     handledLaunchRef.current = location.search;
 
-    if (tunnelId !== null) {
+    if (editId !== null) {
+      const forward = isAdministrator ? forwards.find(item => String(item.id) === editId) : undefined;
+      if (forward && forward.status !== 2 && forward.status !== 3) handleEdit(forward, true);
+      else toast.error('该转发规则当前不可编辑。');
+    } else if (tunnelId !== null) {
       const tunnel = tunnels.find(item => String(item.id) === tunnelId);
       if (tunnel) handleAdd(undefined, tunnel);
       else toast.error('该隧道当前不可用于新建转发，请检查授权和状态。');
@@ -773,9 +781,10 @@ export default function ForwardPage() {
     }
     search.delete(CREATE_FORWARD_TUNNEL);
     search.delete('vpsHostId');
+    search.delete('editForwardId');
     const remainingSearch = search.toString();
     navigate({ pathname: '/forward', search: remainingSearch ? `?${remainingSearch}` : '' }, { replace: true });
-  }, [loading, location.search, navigate, tunnelReadError, tunnels, vpsHosts]);
+  }, [loading, location.search, navigate, tunnelReadError, tunnels, vpsHosts, forwardReadError, isAdministrator, forwards]);
 
   // 显示删除确认
   const handleDelete = (forward: Forward) => {
@@ -2279,7 +2288,7 @@ export default function ForwardPage() {
                       maxRows={6}
                     />
                     
-                    <details className="console-advanced-options">
+                    <details className="console-advanced-options" open={openOutboundSettings || undefined}>
                       <summary>高级设置 <span>负载均衡 · 出口网卡 · Proxy Protocol</span></summary>
                       <div className="space-y-4 pt-4">
                     <div className="rounded-lg border border-divider p-3 space-y-3">
@@ -2330,7 +2339,7 @@ export default function ForwardPage() {
                           setForm(prev => ({ ...prev, strategy: selectedKey }));
                         }}
                         variant="bordered"
-                        description="多个目标地址的负载均衡策略"
+                        description="多个目标地址按此策略选择。支持故障转移的节点会在 TCP 建连失败时尝试其他目标。"
                       >
                         <SelectItem key="fifo" >主备模式 - 自上而下</SelectItem>
                         <SelectItem key="round" >轮询模式 - 依次轮换</SelectItem>
