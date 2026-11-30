@@ -18,6 +18,9 @@ public class TrafficPoolMigration {
         jdbc.execute("CREATE TABLE IF NOT EXISTS traffic_pool_host (node_id BIGINT PRIMARY KEY, server_ip VARCHAR(45) NOT NULL UNIQUE, "
                 + "ssh_port INT NOT NULL, fingerprint VARCHAR(64), install_status VARCHAR(16) NOT NULL, message VARCHAR(180), "
                 + "updated_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        jdbc.execute("CREATE TABLE IF NOT EXISTS traffic_pool_enrollment (pool_id CHAR(36) NOT NULL, "
+                + "host_key_hash CHAR(64) NOT NULL, node_id BIGINT NOT NULL UNIQUE, "
+                + "PRIMARY KEY (pool_id,host_key_hash)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         jdbc.execute("CREATE TABLE IF NOT EXISTS traffic_pool_event (id BIGINT AUTO_INCREMENT PRIMARY KEY, pool_id CHAR(36) NOT NULL, happened_at BIGINT NOT NULL, kind VARCHAR(40) NOT NULL, detail VARCHAR(500) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     }
 }

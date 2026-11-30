@@ -10,6 +10,8 @@ public class TrafficPoolState {
     public boolean dnsEnabled,keepLastAddress,automaticProbe;
     public List<Long> tunnelIds=new ArrayList<>();
     public PreviousDns previousDns;
+    public Enrollment enrollment;
+    public record Enrollment(String origin, String encryptedKey, String keyHash, String encryptedReplacementScript) { }
     public List<String> publishedAddresses;
     public record PreviousDns(String domain, String zoneId, String encryptedToken) { }
     public static class Member {
