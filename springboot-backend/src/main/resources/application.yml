@@ -78,6 +78,10 @@ agent:
 
 # Opt-in bridge; capture transport identity before Spring rewrites forwarded headers.
 # Never enable until the actual proxy chain and ingress/egress IP equivalence are verified.
+traffic-pool:
+  enrollment:
+    proxy-secret: ${TRAFFIC_POOL_ENROLLMENT_PROXY_SECRET:}
+
 airport-sync:
   source-mode: ${AIRPORT_SYNC_SOURCE_MODE:off}
   trusted-proxies: ${AIRPORT_SYNC_TRUSTED_PROXIES:}

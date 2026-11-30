@@ -73,6 +73,7 @@ public class TrafficPoolService {
     void persist(TrafficPoolState p) {jdbc.update("UPDATE traffic_pool SET name=?,dns_key=?,payload=? WHERE id=?",p.name,dnsKey(p),JSON.toJSONString(p),p.id);}
     void member(TrafficPoolState.Member m) {jdbc.update("UPDATE traffic_pool_member SET payload=? WHERE node_id=?",JSON.toJSONString(m),m.nodeId);}
     AESCrypto crypto(TrafficPoolState p) {return crypto(p.id,p.zoneId,p.domain);}
+    AESCrypto enrollmentCrypto(String poolId) {return new AESCrypto(key+":traffic-pool-enrollment:v1:"+poolId);}
     private AESCrypto crypto(String id,String zone,String domain) {return new AESCrypto(key+":traffic-pool:v1:"+id+":"+zone+":"+domain);}
     List<String> boundIps(Node node) { return node==null?List.of():observer.addresses(node); }
 

@@ -118,6 +118,17 @@ export interface PoolServerInput {
   quotaBytes: number;
 }
 
+export interface PoolEnrollment {
+  revision: number;
+  command: string;
+  replacementScript: string;
+}
+
+export const getPoolEnrollment = (id: string) => Network.post<PoolEnrollment>('/traffic-pool/enrollment/get', { id });
+export const savePoolEnrollment = (data: {
+  id: string; revision: number; panelOrigin: string; replacementScript: string; rotateKey: boolean;
+}) => Network.post<PoolEnrollment>('/traffic-pool/enrollment/save', data);
+
 export const listConfiguredPools = () => Network.post<ConfiguredPool[]>('/traffic-pool/configured');
 export const getConfiguredPool = (id: string) =>
   Network.post<{ pool: ConfiguredPool; servers: ConfiguredServer[] }>('/traffic-pool/detail', { id });

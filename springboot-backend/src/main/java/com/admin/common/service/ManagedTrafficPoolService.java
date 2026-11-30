@@ -160,7 +160,7 @@ public class ManagedTrafficPoolService {
                     inventory.expected(),inventory.tcp(),inventory.udp(),health==null?0:health.successes,
                     health==null?0:health.failures,pool.recoveryThreshold,pool.failureThreshold);
             var meter=quota.quota(ip);
-            servers.add(new Server(member.nodeId,ip,host==null?null:host.port,status,message,
+            servers.add(new Server(member.nodeId,ip,host==null || host.port==0 ? null : host.port,status,message,
                     member.usedBytes,member.quotaBytes,host!=null || node==null?"":node.getName(),inDns,
                     snapshot,probe,meter,meter!=null && meter.stale()));
         }
@@ -360,7 +360,7 @@ public class ManagedTrafficPoolService {
             throw new IllegalArgumentException("该 IP 已是面板中的节点，请填写新服务器");
     }
 
-    private static void requireConfigured(TrafficPoolState pool) {
+    static void requireConfigured(TrafficPoolState pool) {
         if (pool.domain.isEmpty() || !pool.dnsEnabled || pool.encryptedToken.isEmpty())
             throw new IllegalStateException("请先配置流量池的入口域名和 DNS");
         if (pool.tunnelIds.size()>1) throw new IllegalStateException("添加服务器需要流量池只绑定一条隧道");
@@ -400,19 +400,7 @@ public class ManagedTrafficPoolService {
             }
             if (jdbc.queryForObject("SELECT COUNT(*) FROM traffic_pool_member WHERE pool_id=?",Long.class,pool.id)>=64)
                 throw new IllegalArgumentException("该池最多挂载 64 台服务器");
-            requireUnusedAddress(ip);
-            Node node=new Node();
-            node.setName("池节点 "+ip);
-            node.setSecret(UUID.randomUUID().toString().replace("-",""));
-            node.setIp(ip);
-            node.setServerIp(ip);
-            node.setPortSta(1024);
-            node.setPortEnd(65535);
-            node.setStatus(0);
-            node.setDdnsEnabled(0);
-            node.setCreatedTime(System.currentTimeMillis());
-            node.setUpdatedTime(node.getCreatedTime());
-            nodes.insert(node);
+            Node node=createPoolNode(ip);
             jdbc.update("INSERT INTO traffic_pool_host(node_id,server_ip,ssh_port,install_status,updated_at) VALUES(?,?,?,'installing',?)",
                     node.getId(),ip,input.port,System.currentTimeMillis());
             var member=new TrafficPoolState.Member();
@@ -436,6 +424,44 @@ public class ManagedTrafficPoolService {
             failed(id,"安装任务较多，请稍后重试");
             throw new IllegalStateException("安装任务较多，请稍后重试");
         }
+    }
+
+    private Node createPoolNode(String ip) {
+        requireUnusedAddress(ip);
+        Node node = new Node();
+        node.setName("池节点 " + ip);
+        node.setSecret(UUID.randomUUID().toString().replace("-",""));
+        node.setIp(ip);
+        node.setServerIp(ip);
+        node.setPortSta(1024);
+        node.setPortEnd(65535);
+        node.setStatus(0);
+        node.setDdnsEnabled(0);
+        node.setCreatedTime(System.currentTimeMillis());
+        node.setUpdatedTime(node.getCreatedTime());
+        if (nodes.insert(node) != 1 || node.getId() == null) throw new IllegalStateException("无法创建流量池成员");
+        return node;
+    }
+
+    /** Called inside the pool-locked enrollment transaction. No SSH credentials are needed. */
+    Node registerScriptMember(TrafficPoolState pool, String ip) {
+        Node node = createPoolNode(ip);
+        jdbc.update("INSERT INTO traffic_pool_host(node_id,server_ip,ssh_port,install_status,updated_at) "
+                        + "VALUES(?,?,0,'installed',?)",
+                node.getId(), ip, System.currentTimeMillis());
+        var member = new TrafficPoolState.Member();
+        member.nodeId = node.getId();
+        member.enabled = false;
+        member.cycle = TrafficPoolState.cycle(System.currentTimeMillis(), pool.resetDay);
+        jdbc.update("INSERT INTO traffic_pool_member(node_id,pool_id,payload) VALUES(?,?,?)",
+                node.getId(), pool.id, JSON.toJSONString(member));
+        attach(pool.id, node);
+        return node;
+    }
+
+    String scriptForMember(Node node, String origin) {
+        String program = guardedInstaller(node, origin, nodeService.poolAgentInstaller(node, origin));
+        return "set -eu\n(\n" + program + "\n)\n(\n" + reportInventory(origin) + "\n) || true\n";
     }
 
     private void install(String poolId, long id, Enrollment input) {
@@ -525,7 +551,7 @@ public class ManagedTrafficPoolService {
         return address.getHostAddress();
     }
 
-    private static void validateOrigin(String origin) {
+    static void validateOrigin(String origin) {
         try {
             var uri = java.net.URI.create(origin);
             if ("https".equals(uri.getScheme()) && uri.getHost()!=null && uri.getRawUserInfo()==null

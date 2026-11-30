@@ -76,6 +76,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/api/v1/node/runtime-config")
                 .excludePathPatterns("/api/v1/node/port-reservations")
                 .excludePathPatterns("/api/v1/node/address-observation")
+                .excludePathPatterns("/api/v1/traffic-pool/bootstrap/script", "/api/v1/traffic-pool/bootstrap/claim/*")
                 .excludePathPatterns("/api/v1/captcha/**");
     }
 }

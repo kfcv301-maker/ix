@@ -6,7 +6,7 @@ import toast from 'react-hot-toast';
 import { getTunnelList } from '@/api';
 import {
   changePoolServerAddress, configurePool, enrollPoolServers, getConfiguredPool, listConfiguredPools,
-  type ConfiguredPool, type ConfiguredServer, type PoolSettings,
+  getPoolEnrollment, savePoolEnrollment, type ConfiguredPool, type ConfiguredServer, type PoolEnrollment, type PoolSettings,
 } from '@/api/traffic-pools';
 import { ConsoleIcon } from '@/components/console-ui';
 import { JwtUtil } from '@/utils/jwt';
@@ -108,10 +108,13 @@ export default function ManagedTrafficPoolPage() {
   const [tunnels, setTunnels] = useState<TunnelOption[]>([]);
   const [settings, setSettings] = useState<PoolSettings | null>(null);
   const [servers, setServers] = useState<ServerDialog | null>(null);
+  const [installPool, setInstallPool] = useState<ConfiguredPool | null>(null);
+  const [enrollment, setEnrollment] = useState<PoolEnrollment | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [formError, setFormError] = useState('');
   const nextRow = useRef(1);
+  const enrollmentRequest = useRef(0);
   const detailRequest = useRef(0);
   const listRequest = useRef(0);
 
@@ -183,10 +186,56 @@ export default function ManagedTrafficPoolPage() {
     setFormError('');
     setSettings(poolSettings(target));
   };
+  const openInstall = async (target: ConfiguredPool) => {
+    const request = ++enrollmentRequest.current;
+    setFormError('');
+    setInstallPool(target);
+    setEnrollment(null);
+    try {
+      const reply = await getPoolEnrollment(target.id);
+      if (request !== enrollmentRequest.current) return;
+      if (reply.code !== 0) throw new Error(reply.msg || '无法读取接入设置');
+      setEnrollment(reply.data);
+    } catch (failure) {
+      if (request === enrollmentRequest.current) {
+        setFormError(failure instanceof Error ? failure.message : '无法读取接入设置');
+      }
+    }
+  };
+  const saveInstallation = async (rotateKey = false) => {
+    if (!installPool || !enrollment || busy) return;
+    if (rotateKey && !window.confirm('重置密钥后，已经复制的池安装命令会失效。确定重置？')) return;
+    setBusy(true);
+    setFormError('');
+    try {
+      const reply = await savePoolEnrollment({ id: installPool.id, revision: enrollment.revision,
+        panelOrigin: window.location.origin, replacementScript: enrollment.replacementScript, rotateKey });
+      if (reply.code !== 0) throw new Error(reply.msg || '无法保存接入设置');
+      setEnrollment(reply.data);
+      toast.success(rotateKey ? '安装密钥已重置' : '接入设置已保存');
+      void reloadPools();
+      void reloadDetail(installPool.id);
+    } catch (failure) {
+      setFormError(failure instanceof Error ? failure.message : '无法保存接入设置');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copyInstallation = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success('已复制');
+    } catch {
+      toast.error('自动复制失败，请选中文本复制');
+    }
+  };
   const close = () => {
     if (busy) return;
+    ++enrollmentRequest.current;
     setServers(null);
     setSettings(null);
+    setInstallPool(null);
+    setEnrollment(null);
     setFormError('');
   };
   const updateRow = (key: number, field: 'ip' | 'port' | 'username' | 'password' | 'used' | 'quota', value: string) =>
@@ -206,7 +255,7 @@ export default function ManagedTrafficPoolPage() {
       setSelected(saved.id);
       setSettings(null);
       toast.success(settings.id ? '流量池设置已保存' : '流量池已创建');
-      if (!settings.id) openServers(saved);
+      if (!settings.id) void openInstall(saved);
       if (selected === saved.id) void reloadDetail(saved.id);
       void reloadPools();
     } catch (failure) {
@@ -296,15 +345,21 @@ export default function ManagedTrafficPoolPage() {
         <div className="pool-card-head">
           <div><h2>服务器</h2>{current && <p className="pool-muted">{online} 台在线 / 共 {rows.length} 台
             {pool.dnsStatus === 'synced' && (' · ' + published.length + ' 台已加入解析')}</p>}</div>
-          <Button size="sm" color="primary" onPress={() => pool.hasToken && pool.domain ? openServers(pool) : openSettings(pool)}
-            startContent={<ConsoleIcon name="plus"/>}>添加服务器</Button>
+          <div className="pool-row-actions">
+            <Button size="sm" variant="light" onPress={() => pool.hasToken && pool.domain ? openServers(pool) : openSettings(pool)}>
+              SSH 添加
+            </Button>
+            <Button size="sm" color="primary" onPress={() => pool.hasToken && pool.domain ? void openInstall(pool) : openSettings(pool)}>
+              安装命令
+            </Button>
+          </div>
         </div>
         {!!currentQuota.length && <p className="pool-quota-summary">
           已发布入口云商剩余 <strong>{gb(available)}</strong>
           <span className="pool-muted">（已同步 {currentQuota.length}/{published.length} 台）</span>
         </p>}
         {!current && <p className="pool-muted">正在加载服务器…</p>}
-        {current && rows.length === 0 && <p className="pool-muted pool-empty">可以一次添加多台，面板会通过 SSH 自动安装。</p>}
+        {current && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
           <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
         {rows.map(server => {
@@ -338,8 +393,8 @@ export default function ManagedTrafficPoolPage() {
         })}
       </section>
     </>}
-    <Modal isOpen={Boolean(servers || settings)} onClose={close} isDismissable={!busy} isKeyboardDismissDisabled={busy}
-      size={servers ? '3xl' : 'lg'} scrollBehavior="inside">
+    <Modal isOpen={Boolean(servers || settings || installPool)} onClose={close} isDismissable={!busy} isKeyboardDismissDisabled={busy}
+      size={servers || installPool ? '3xl' : 'lg'} scrollBehavior="inside">
       <ModalContent>
         {settings && <form onSubmit={save} className="flex min-h-0 flex-col">
           <ModalHeader>{settings.id ? '流量池设置' : '添加流量池'}</ModalHeader>
@@ -364,8 +419,38 @@ export default function ManagedTrafficPoolPage() {
             {formError && <p className="pool-alert" role="alert">{formError}</p>}
           </ModalBody>
           <ModalFooter><Button variant="light" isDisabled={busy} onPress={close}>取消</Button>
-            <Button color="primary" type="submit" isLoading={busy}>{settings.id ? '保存设置' : '创建并添加服务器'}</Button></ModalFooter>
+            <Button color="primary" type="submit" isLoading={busy}>{settings.id ? '保存设置' : '创建并获取安装命令'}</Button></ModalFooter>
         </form>}
+        {installPool && <>
+          <ModalHeader>流量池安装<span className="pool-dialog-context">{installPool.name}</span></ModalHeader>
+          <ModalBody>
+            {enrollment ? <>
+              {enrollment.command && <label className="pool-field">本池安装命令
+                <textarea rows={3} className="w-full rounded-lg border border-divider bg-content1 p-2 font-mono text-xs"
+                  readOnly spellCheck={false} value={enrollment.command} onFocus={event => event.currentTarget.select()}/>
+                <small>把这条命令填入换机后的初始化脚本，或在各台新服务器上以 root 执行。</small>
+              </label>}
+              {enrollment.command && <div className="pool-row-actions">
+                <Button size="sm" color="primary" onPress={() => void copyInstallation(enrollment.command)}>复制安装命令</Button>
+                <Button size="sm" variant="light" isDisabled={busy} onPress={() => void saveInstallation(true)}>重置密钥</Button>
+              </div>}
+              <label className="pool-field">换机脚本（选填）
+                <textarea rows={4} maxLength={16384} disabled={busy} spellCheck={false}
+                  value={enrollment.replacementScript} onChange={e => setEnrollment({ ...enrollment, replacementScript: e.target.value })}
+                  className="w-full rounded-lg border border-divider bg-content1 p-2 font-mono text-xs"/>
+                <small>保存后可复制到云商的换机任务。</small>
+              </label>
+              {enrollment.replacementScript && <div className="pool-row-actions">
+                <Button size="sm" variant="light" onPress={() => void copyInstallation(enrollment.replacementScript)}>复制换机脚本</Button>
+              </div>}
+            </> : !formError && <p role="status" className="pool-muted">正在读取接入设置…</p>}
+            {formError && <p className="pool-alert" role="alert">{formError}</p>}
+          </ModalBody>
+          <ModalFooter><Button variant="light" isDisabled={busy} onPress={close}>关闭</Button>
+            {enrollment && <Button color="primary" isLoading={busy} onPress={() => void saveInstallation()}>
+              {enrollment.command ? '保存接入设置' : '保存并生成命令'}
+            </Button>}</ModalFooter>
+        </>}
         {servers && <form onSubmit={add} className="flex min-h-0 flex-col">
           <ModalHeader>{servers.mode === 'address' ? '更换服务器 IP' : servers.mode === 'retry' ? '重试安装' : '添加服务器'}<span className="pool-dialog-context">{servers.pool.name}</span></ModalHeader>
           <ModalBody>

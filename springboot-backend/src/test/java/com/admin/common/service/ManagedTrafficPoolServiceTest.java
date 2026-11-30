@@ -3,6 +3,7 @@ package com.admin.common.service;
 import com.admin.common.migration.TrafficPoolMigration;
 import com.admin.common.utils.TunnelIngressNodeResolver;
 import com.admin.entity.Forward;
+import com.admin.controller.TrafficPoolEnrollmentController;
 import com.admin.entity.Node;
 import com.admin.entity.Tunnel;
 import com.admin.entity.User;
@@ -19,6 +20,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -51,6 +55,7 @@ class ManagedTrafficPoolServiceTest {
     private JdbcTemplate jdbc;
     private TrafficPoolService pools;
     private ManagedTrafficPoolService managed;
+    private TrafficPoolEnrollmentService enrollment;
     private long time;
 
     @BeforeEach void setup() throws Exception {
@@ -120,12 +125,80 @@ class ManagedTrafficPoolServiceTest {
         time = System.currentTimeMillis();
         pools.startedAt = time - 150_000;
         managed = new ManagedTrafficPoolService(jdbc,groups,pools,dns,nodes,tunnels,agents,ssh,tx,mock(TrafficPoolQuota.class));
+        enrollment = new TrafficPoolEnrollmentService(jdbc,nodes,groups,pools,managed,tx);
     }
 
     @AfterEach void close() {
         managed.shutdown();
         pools.close();
         jdbc.execute("DROP ALL OBJECTS");
+    }
+
+    @Test void samePoolCommandEnrollsMultipleMachinesAndLeavesNewAddressesUnpublished() throws Exception {
+        var pool = managed.configure(1L, new ManagedTrafficPoolService.PoolSettings("",0,"自动接入",DOMAIN,"",TOKEN,null));
+        assertThrows(SecurityException.class, () -> enrollment.settings(2L, pool.id()));
+        assertTrue(enrollment.settings(1L, pool.id()).command().isEmpty());
+
+        String replacement = "#!/bin/bash\necho fixture";
+        var setup = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), pool.revision(), ORIGIN, replacement, false));
+        String key = installKey(setup);
+        assertEquals(replacement, enrollment.settings(1L, pool.id()).replacementScript());
+        assertFalse(jdbc.queryForObject("SELECT payload FROM traffic_pool WHERE id=?", String.class, pool.id()).contains(key));
+        assertFalse(jdbc.queryForObject("SELECT payload FROM traffic_pool WHERE id=?", String.class, pool.id()).contains(replacement));
+        assertThrows(SecurityException.class, () -> enrollment.claim(pool.id(), "x".repeat(43), "a".repeat(64), "8.8.8.8"));
+
+        var first = enrollment.claim(pool.id(), key, "a".repeat(64), "8.8.8.8");
+        assertTrue(first.contains("reviewed-installer"));
+        assertFalse(first.contains(replacement));
+        assertEquals(first, enrollment.claim(pool.id(), key, "a".repeat(64), "8.8.8.8"));
+        var second = enrollment.claim(pool.id(), key, "b".repeat(64), "1.1.1.1");
+        assertNotEquals(first, second);
+        assertThrows(IllegalArgumentException.class, () -> enrollment.claim(pool.id(), key, "c".repeat(64), "8.8.8.8"));
+        assertThrows(IllegalArgumentException.class, () -> enrollment.claim(pool.id(), key, "a".repeat(64), "8.8.4.4"));
+
+        var attached = managed.detail(1L, pool.id());
+        assertEquals(2, attached.servers().size());
+        assertEquals(Long.valueOf(21), attached.pool().tunnelId());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM tunnel_entry_node", Integer.class));
+        assertTrue(attached.servers().stream().allMatch(server -> server.port() == null));
+        assertTrue(TrafficPoolDns.desired(pools.members(pool.id())).isEmpty());
+        verifyNoInteractions(ssh);
+
+        var updated = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), setup.revision(),
+                "https://alternate.example.com", "echo new fixture", false));
+        assertEquals(setup.command(), updated.command());
+        var rotated = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), updated.revision(), ORIGIN, null, true));
+        assertNotEquals(setup.command(), rotated.command());
+        assertThrows(SecurityException.class, () -> enrollment.claim(pool.id(), key, "b".repeat(64), "1.1.1.1"));
+        assertEquals(second, enrollment.claim(pool.id(), installKey(rotated), "b".repeat(64), "1.1.1.1"));
+    }
+
+    @Test void bootstrapTrustsOnlyThePeerHeaderInstalledByTheProxy() throws Exception {
+        var pool = managed.configure(1L, new ManagedTrafficPoolService.PoolSettings("",0,"代理接入",DOMAIN,"",TOKEN,null));
+        var setup = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), pool.revision(), ORIGIN, null, false));
+        String credential = "Bearer " + installKey(setup);
+        String proxyKey = "a".repeat(64);
+        var controller = new TrafficPoolEnrollmentController(enrollment, proxyKey);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        String claim = "/api/v1/traffic-pool/bootstrap/claim/" + pool.id();
+        mvc.perform(post(claim).header("Authorization", credential)
+                .header("X-Pool-Host-Key", "7".repeat(64)).header("X-Lunaris-Pool-Peer", "8.8.8.8"))
+                .andExpect(status().isConflict());
+        mvc.perform(post(claim).header("Authorization", credential)
+                .header("X-Pool-Host-Key", "7".repeat(64)).header("X-Lunaris-Pool-Peer", "192.168.1.2")
+                .header("X-Lunaris-Pool-Proxy",proxyKey)).andExpect(status().isConflict());
+        assertTrue(managed.detail(1L,pool.id()).servers().isEmpty());
+
+        mvc.perform(post(claim).header("Authorization", credential)
+                .header("X-Pool-Host-Key", "7".repeat(64)).header("X-Lunaris-Pool-Peer", "8.8.8.8")
+                .header("X-Lunaris-Pool-Proxy",proxyKey)).andExpect(status().isOk());
+        assertEquals("8.8.8.8", managed.detail(1L,pool.id()).servers().getFirst().ip());
+    }
+
+    private static String installKey(TrafficPoolEnrollmentService.View setup) {
+        var matcher = java.util.regex.Pattern.compile("'([A-Za-z0-9_-]{43})'\\)$").matcher(setup.command());
+        assertTrue(matcher.find());
+        return matcher.group(1);
     }
 
     @Test void enrollsWithoutVpsInventoryAndBindsTwoServersToOneTunnel() throws Exception {
