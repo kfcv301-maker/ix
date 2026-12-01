@@ -626,7 +626,7 @@ export default function TunnelPage() {
   const getFlowDisplay = (flow: number) => {
     switch (flow) {
       case 1:
-        return '单向计算';
+        return '单向计费 · 下载';
       case 2:
         return '双向计算';
       default:
@@ -965,8 +965,8 @@ export default function TunnelPage() {
                         errorMessage={errors.flow}
                         variant="bordered"
                       >
-                        <SelectItem key="1">单向计算（仅上传）</SelectItem>
-                        <SelectItem key="2">双向计算（上传+下载）</SelectItem>
+                        <SelectItem key="1">单向计费（客户端仅下载）</SelectItem>
+                        <SelectItem key="2">双向计费（客户端上传和下载）</SelectItem>
                       </Select>
 
                       <Input

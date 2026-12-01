@@ -24,13 +24,15 @@ public class TrafficPoolState {
             String current=cycle(now,resetDay);
             boolean reset=!cycle.isEmpty() && !cycle.equals(current);
             if(reset) {usedBytes=0;lastAt=0;}
-            if(s==null || s.receivedAt<=lastAt || s.rx<0 || s.tx<0 || s.uptime<0) { cycle=current;return; }
+            cycle=current;
+            if(s==null || s.receivedAt<=lastAt || s.rx<0 || s.tx<0 || s.uptime<0
+                    || !current.equals(cycle(s.receivedAt,resetDay))) return;
             long boot=s.receivedAt-s.uptime*1000;
             if(!reset && lastAt>0 && Math.abs(boot-bootAt)<30000 && s.rx>=lastRx && s.tx>=lastTx) {
                 long delta=switch(direction) { case "out"->s.tx-lastTx;case "in"->s.rx-lastRx;default->Math.addExact(s.rx-lastRx,s.tx-lastTx); };
                 usedBytes=Math.addExact(usedBytes,delta);
             }
-            cycle=current;lastRx=s.rx;lastTx=s.tx;lastAt=s.receivedAt;bootAt=boot;
+            lastRx=s.rx;lastTx=s.tx;lastAt=s.receivedAt;bootAt=boot;
         }
     }
     public record TrafficSample(long receivedAt,long uptime,long rx,long tx) { }

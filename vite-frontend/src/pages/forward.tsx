@@ -1013,9 +1013,9 @@ export default function ForwardPage() {
   const formatFlow = (value: number): string => {
     if (value === 0) return '0 B';
     if (value < 1024) return value + ' B';
-    if (value < 1024 * 1024) return (value / 1024).toFixed(2) + ' KB';
-    if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(2) + ' MB';
-    return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    if (value < 1024 * 1024) return (value / 1024).toFixed(2) + ' KiB';
+    if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(2) + ' MiB';
+    return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
   };
 
   // 格式化入口地址
@@ -1641,12 +1641,12 @@ export default function ForwardPage() {
               </Chip>
               <div className="flex items-center gap-1">
                 <Chip variant="flat" size="sm" className="text-xs" color="primary">
-                  ↑{formatFlow(forward.outFlow || 0)}
+                  ↑{formatFlow(forward.inFlow || 0)}
                 </Chip>
                
               </div>
               <Chip variant="flat" size="sm" className="text-xs" color="success">
-                  ↓{formatFlow(forward.inFlow || 0)}
+                  ↓{formatFlow(forward.outFlow || 0)}
                 </Chip>
             </div>
           </div>
@@ -1873,7 +1873,7 @@ export default function ForwardPage() {
             {!isAdministrator && userGroups.flatMap(group => group.tunnelGroups).length > 0 && <div className="flex flex-wrap gap-2 p-3 border-b border-divider">{userGroups.flatMap(group => group.tunnelGroups).map(group => <Button key={group.tunnelId} size="sm" variant="flat" onPress={() => handleDiagnoseTunnelForwards(group)}>{group.tunnelName} · 一键 PING</Button>)}</div>}
             <div className="console-table-scroll" tabIndex={0} role="region" aria-label="转发规则列表，可横向滚动">
               <table className="console-table"><thead><tr>
-                {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>流量</th><th>负载策略</th><th>操作</th>
+                {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>计费流量</th><th>负载策略</th><th>操作</th>
               </tr></thead><tbody>{pagedForwards.map(forward => {
                 const status = forwardStatusDisplay(
                   forward.status, forward.syncError,
@@ -1887,7 +1887,7 @@ export default function ForwardPage() {
                   <td data-label="入口地址"><button type="button" className="console-address-button" disabled={!entry} title={formatInAddress(entry, forward.inPort)} onClick={() => showAddressModal(entry, forward.inPort, '入口端口')}>{formatInAddress(entry, forward.inPort) || UNASSIGNED_ENTRY_ADDRESS}</button><span className="console-table-secondary">{forward.tunnelName}</span></td>
                   <td data-label="目标地址"><button type="button" className="console-address-button" title={forward.remoteAddr} onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}>{formatRemoteAddress(forward.remoteAddr)}</button>{(forward.proxyProtocol === 1 || forward.proxyProtocol === 2 || forward.proxyProtocol === 3) && <span className="console-table-secondary">{proxyProtocolLabel(forward.proxyProtocol)} · TCP</span>}</td>
                   <td data-label="状态"><div className="flex items-center gap-2"><span className={`console-status-dot status-${status.color}`}/><span>{status.text}</span></div>{forward.syncError && <span className="console-table-secondary text-warning" title={forward.syncError}>{forward.syncError}</span>}</td>
-                  <td data-label="流量" className="whitespace-nowrap"><span>↑ {formatFlow(forward.outFlow || 0)}</span><span className="console-table-secondary">↓ {formatFlow(forward.inFlow || 0)}</span></td>
+                  <td data-label="计费流量" className="whitespace-nowrap"><span title="客户端计费上传">↑ {formatFlow(forward.inFlow || 0)}</span><span className="console-table-secondary" title="客户端计费下载">↓ {formatFlow(forward.outFlow || 0)}</span></td>
                   <td data-label="负载策略">{getStrategyDisplay(forward.strategy).text}{forward.interfaceName && <span className="console-table-secondary" title={forward.interfaceName}>{forward.interfaceName}</span>}</td>
                   <td className="console-cell-actions"><div className="flex items-center gap-2">
                     <Switch size="sm" aria-label={`${forward.serviceRunning ? '暂停' : '启动'}规则 ${forward.name}`} isSelected={forward.serviceRunning} onValueChange={() => handleServiceToggle(forward)} isDisabled={bulkApplying || (forward.status !== 1 && forward.status !== 0) || operatingForwardIds.has(forward.id)}/>

@@ -61,7 +61,7 @@ interface AddressItem {
 interface StatisticsFlow {
   id: number;
   userId: number;
-  flow: number;
+  flow?: number | null;
   totalFlow: number;
   time: string;
 }
@@ -391,19 +391,14 @@ export default function DashboardPage() {
   };
 
   const formatFlow = (value: number, unit: string = 'bytes'): string => {
-    // 99999 表示无限制
-    if (value === 99999) {
-      return '无限制';
-    }
-    
     if (unit === 'gb') {
-      return value + ' GB';
+      return value === 99999 ? '无限制' : value + ' GiB';
     } else {
       if (value === 0) return '0 B';
       if (value < 1024) return value + ' B';
-      if (value < 1024 * 1024) return (value / 1024).toFixed(2) + ' KB';
-      if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(2) + ' MB';
-      return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+      if (value < 1024 * 1024) return (value / 1024).toFixed(2) + ' KiB';
+      if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(2) + ' MiB';
+      return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
     }
   };
 
@@ -415,32 +410,10 @@ export default function DashboardPage() {
     return value.toString();
   };
 
-  // 处理24小时流量统计数据
-  const processFlowChartData = () => {
-    // 生成最近24小时的时间数组（从当前小时往前推24小时）
-    const now = new Date();
-    const hours: string[] = [];
-    for (let i = 23; i >= 0; i--) {
-      const time = new Date(now.getTime() - i * 60 * 60 * 1000);
-      const hourString = time.getHours().toString().padStart(2, '0') + ':00';
-      hours.push(hourString);
-    }
-
-    // 创建数据映射
-    const flowMap = new Map<string, number>();
-    statisticsFlows.forEach(item => {
-      flowMap.set(item.time, item.flow || 0);
-    });
-
-    // 生成图表数据，没有数据的小时显示为0
-    return hours.map(hour => ({
-      time: hour,
-      flow: flowMap.get(hour) || 0,
-      // 格式化显示用的流量值
-      formattedFlow: formatFlow(flowMap.get(hour) || 0)
-    }));
-  };
-
+  const chartData = [...statisticsFlows].reverse().map(item => ({
+    time: item.time,
+    flow: item.flow ?? null,
+  }));
   const getExpStatus = (expTime?: string) => {
     if (!expTime) return { 
       color: 'text-green-600 dark:text-green-400', 
@@ -953,11 +926,11 @@ export default function DashboardPage() {
                  <path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z" />
                  <path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z" />
                </svg>
-               <h2 className="text-lg lg:text-xl font-semibold text-foreground">24小时流量统计</h2>
+               <h2 className="text-lg lg:text-xl font-semibold text-foreground">近 24 小时计费流量</h2>
              </div>
            </CardHeader>
            <CardBody className="pt-0">
-             {statisticsFlows.length === 0 ? (
+             {!chartData.some(hour => hour.flow !== null) ? (
                <div className="text-center py-12">
                  <svg className="w-12 h-12 text-default-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -970,7 +943,7 @@ export default function DashboardPage() {
                                     {/* 流量趋势图 */}
                    <div className="h-64 lg:h-80 w-full">
                      <ResponsiveContainer width="100%" height="100%">
-                       <LineChart data={processFlowChartData()}>
+                       <LineChart data={chartData}>
                          <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
                          <XAxis 
                            dataKey="time" 
@@ -1163,12 +1136,12 @@ export default function DashboardPage() {
                             <div className="pt-2 border-t border-gray-200 dark:border-default-200">
                               <div className="grid grid-cols-3 gap-1 text-xs">
                                 <div className="text-center">
-                                  <div className="text-default-500 mb-1">上传</div>
-                                  <div className="font-medium text-green-600 dark:text-green-400 truncate">{formatFlow(forward.outFlow || 0)}</div>
+                                  <div className="text-default-500 mb-1">计费上传</div>
+                                  <div className="font-medium text-green-600 dark:text-green-400 truncate">{formatFlow(forward.inFlow || 0)}</div>
                                 </div>
                                 <div className="text-center">
-                                  <div className="text-default-500 mb-1">下载</div>
-                                  <div className="font-medium text-orange-600 dark:text-orange-400 truncate">{formatFlow(forward.inFlow || 0)}</div>
+                                  <div className="text-default-500 mb-1">计费下载</div>
+                                  <div className="font-medium text-orange-600 dark:text-orange-400 truncate">{formatFlow(forward.outFlow || 0)}</div>
                                 </div>
                                 <div className="text-center">
                                   <div className="text-default-500 mb-1">计费</div>

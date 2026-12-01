@@ -33,6 +33,20 @@ class TrafficPoolStateTest {
         m.account(null,next,1,"both");assertEquals(0,m.usedBytes);
         m.account(new TrafficPoolState.TrafficSample(next+20000,1000,100000,100000),next+20000,1,"both");assertEquals(0,m.usedBytes);
     }
+    @Test void staleSampleFromPreviousCycleCannotSeedTheNewCycle() {
+        long boundary=Instant.parse("2026-11-30T16:00:00Z").toEpochMilli();
+        var m=new TrafficPoolState.Member();
+        m.account(new TrafficPoolState.TrafficSample(boundary-20_000,100,900,900),boundary-10_000,1,"both");
+        m.usedBytes=500;
+        m.account(new TrafficPoolState.TrafficSample(boundary-2_000,118,1000,1000),boundary+1000,1,"both");
+        assertEquals(0,m.usedBytes);
+        assertEquals(0,m.lastAt);
+        m.account(new TrafficPoolState.TrafficSample(boundary+1000,121,1400,1400),boundary+1500,1,"both");
+        assertEquals(0,m.usedBytes);
+        m.account(new TrafficPoolState.TrafficSample(boundary+5000,125,1410,1430),boundary+5100,1,"both");
+        assertEquals(40,m.usedBytes);
+    }
+
     @Test void monthEndAndTimezoneAreExplicit() {
         assertEquals("2026-02-28",TrafficPoolState.cycle(Instant.parse("2026-02-28T00:00:00Z").toEpochMilli(),31));
         assertEquals("2026-12-01",TrafficPoolState.cycle(Instant.parse("2026-11-30T16:00:00Z").toEpochMilli(),1));

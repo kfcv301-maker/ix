@@ -309,6 +309,9 @@ class ManagedTrafficPoolServiceTest {
         assertEquals("1.1.1.1",jdbc.queryForObject("SELECT server_ip FROM node WHERE id=11",String.class));
         registered.get(11L).setIp("1.1.1.1");
         registered.get(11L).setServerIp("1.1.1.1");
+        var pending = managed.detail(1L,pool.id()).servers().getFirst();
+        assertFalse(pending.published());
+        assertTrue(pending.previousAddressPublished());
         cycle(pool.id(),40_000); cycle(pool.id(),60_000);
         assertEquals(new HashSet<>(List.of("8.8.4.4","1.1.1.1")),
                 new HashSet<>(records.stream().map(TrafficPoolDns.Record::content).toList()));

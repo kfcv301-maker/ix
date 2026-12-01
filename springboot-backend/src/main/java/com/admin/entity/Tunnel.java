@@ -68,7 +68,7 @@ public class Tunnel extends BaseEntity {
     private Integer type;
 
     /**
-     * 流量计算类型（1 单向计算上传。2 双向）
+     * 流量计算类型（1 仅计客户端下载，2 客户端双向）
      */
     private int flow;
 

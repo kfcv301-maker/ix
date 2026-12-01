@@ -262,7 +262,9 @@ public class FlowAccountingService {
             throw new IllegalArgumentException("隧道流量计费类型非法");
         }
         BigDecimal ratio = context.getTrafficRatio() == null ? BigDecimal.ONE : context.getTrafficRatio();
-        // Single-way bills upload only; two-way bills upload + download once.
+        // The database columns are named for the ingress: network input
+        // (d/in_flow) is client upload and network output (u/out_flow) is
+        // client download. Mode 1 has historically charged the latter.
         return new TrafficDelta(flowType == 2 ? scale(report.getD(), ratio) : 0L, scale(report.getU(), ratio));
     }
 

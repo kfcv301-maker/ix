@@ -85,6 +85,7 @@ export interface ProviderQuota {
   usedBytes: number;
   remainingBytes: number;
   exhausted: boolean;
+  running?: boolean | null;
   syncedAt: number;
 }
 
@@ -92,6 +93,7 @@ export type ConfiguredServer = Omit<ManagedPoolServer, 'port'> & {
   port: number | null;
   name: string;
   published: boolean | null;
+  previousAddressPublished?: boolean;
   monitor?: PoolMonitor | null;
   probe?: PoolProbe;
   providerQuota?: ProviderQuota | null;

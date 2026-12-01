@@ -79,7 +79,7 @@ function ServerDetails({ server }: { server: ConfiguredServer }) {
           <dt>云商已用 / 总额</dt><dd>{quota ? gb(quota.usedBytes) + ' / ' + gb(quota.totalBytes) : '暂无云商用量'}</dd>
           <dt>云商剩余</dt><dd>{quota ? gb(quota.remainingBytes) : '—'}</dd>
           <dt>云商同步时间</dt><dd>{time(quota?.syncedAt)}{server.providerQuotaStale && ' · 数据已过期'}</dd>
-          <dt>面板网卡估算</dt><dd>{gb(server.usedBytes)}</dd>
+          <dt>本周期网卡估算</dt><dd>{gb(server.usedBytes)}</dd>
         </dl>
       </section>
     </div>
@@ -304,10 +304,24 @@ export default function ManagedTrafficPoolPage() {
 
   if (!admin) return <div className="pool-page"><h1>无权访问</h1></div>;
   const rows = current?.servers ?? [];
-  const online = rows.filter(server => server.status === 'healthy').length;
-  const published = rows.filter(server => server.published);
-  const currentQuota = published.flatMap(server => server.providerQuota && !server.providerQuotaStale ? [server.providerQuota] : []);
-  const available = currentQuota.reduce((total, quota) => total + quota.remainingBytes, 0);
+  const online = rows.filter(server => server.probe?.reporting).length;
+  const published = rows.filter(server => server.published === true);
+  const isServing = (server: ConfiguredServer) => server.published === true
+    && server.status === 'healthy' && server.probe?.reporting === true;
+  const serving = published.filter(isServing);
+  const freshQuota = (server: ConfiguredServer) => server.providerQuota && !server.providerQuotaStale
+    ? server.providerQuota : null;
+  const eligibleQuota = serving.flatMap(server => {
+    const quota = freshQuota(server);
+    return quota?.running === true ? [quota] : [];
+  });
+  const unknownQuota = serving.filter(server => freshQuota(server)?.running == null).length;
+  const previousAddressCount = rows.filter(server => server.previousAddressPublished).length;
+  const pendingQuota = rows.filter(server => !isServing(server)).reduce((sum, server) => {
+    const quota = freshQuota(server);
+    return quota?.running === true ? sum + quota.remainingBytes : sum;
+  }, 0);
+  const available = eligibleQuota.reduce((total, quota) => total + quota.remainingBytes, 0);
 
   return <div className="pool-page pool-setup">
     <header className="pool-hero">
@@ -354,10 +368,15 @@ export default function ManagedTrafficPoolPage() {
             </Button>
           </div>
         </div>
-        {!!currentQuota.length && <p className="pool-quota-summary">
-          已发布入口云商剩余 <strong>{gb(available)}</strong>
-          <span className="pool-muted">（已同步 {currentQuota.length}/{published.length} 台）</span>
-        </p>}
+        {current && <div className="pool-quota-summary" aria-label="流量池余量">
+          <div>可用入口云商余量 <strong>{pool.dnsStatus === 'synced' && (eligibleQuota.length > 0 || unknownQuota === 0) ? gb(available) : '待核实'}</strong>
+            <span className="pool-muted"> · {pool.dnsStatus === 'synced'
+              ? eligibleQuota.filter(quota => !quota.exhausted).length + ' 台有已核实余量'
+                + (unknownQuota ? '，另有 ' + unknownQuota + ' 台额度待核实' : '')
+              : '等待解析确认'}</span></div>
+          {pendingQuota > 0 && <div className="pool-muted">其余机器已核实云商余量 {gb(pendingQuota)}</div>}
+          {previousAddressCount > 0 && <div className="pool-muted">{previousAddressCount} 台机器仍有旧地址在解析</div>}
+        </div>}
         {!current && <p className="pool-muted">正在加载服务器…</p>}
         {current && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
@@ -383,7 +402,8 @@ export default function ManagedTrafficPoolPage() {
                 : <span className="pool-muted">暂无云商用量</span>}
             </div>
             <div className="pool-row-actions pool-server-actions justify-end">
-              {server.published != null && <span className="pool-muted">{server.published ? '已加入解析' : '未加入解析'}</span>}
+              {server.published != null && <span className="pool-muted">{server.published ? '已加入解析'
+                : server.previousAddressPublished ? '旧地址仍在解析' : '未加入解析'}</span>}
               <span className={'pool-pill ' + tone}>{label}</span>
               {server.port != null && server.status !== 'installing' && <Button size="sm" variant="light"
                 onPress={() => openServers(pool, server, server.status === 'failed' ? 'retry' : 'address')}>

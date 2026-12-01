@@ -92,7 +92,7 @@ public class ManagedTrafficPoolService {
         @Override public String toString() { return "PoolAddressChange[redacted]"; }
     }
     public record Server(long id, String ip, Integer port, String status, String message, long usedBytes, long quotaBytes,
-                         String name, Boolean published, WebSocketServer.PoolMonitor monitor, ProbeView probe,
+                         String name, Boolean published, boolean previousAddressPublished, WebSocketServer.PoolMonitor monitor, ProbeView probe,
                          TrafficPoolQuota.Quota providerQuota, boolean providerQuotaStale) { }
     public record ProbeView(int port, long checkedAt, String result, Long elapsedMs,
                             long lastReportAt, boolean reporting, Long inventoryAt,
@@ -148,8 +148,9 @@ public class ManagedTrafficPoolService {
                 message = "failed".equals(state) && host.message == null ? "安装中断，请重试" : host.message;
             }
             if (host == null && !member.enabled) status = "maintenance";
-            Boolean inDns = published == null ? null : published.stream()
-                    .anyMatch(address -> bound.contains(address) || member.health.containsKey(address));
+            Boolean inDns = published == null ? null : !ip.isBlank() && published.contains(ip);
+            boolean previousAddressPublished = published != null && published.stream()
+                    .anyMatch(address -> !address.equals(ip) && member.health.containsKey(address));
             var snapshot=WebSocketServer.poolMonitor(member.nodeId,now);
             var inventory=pools.ruleStatus(rules,member.nodeId,now);
             var health=member.health.get(ip);
@@ -161,7 +162,7 @@ public class ManagedTrafficPoolService {
                     health==null?0:health.failures,pool.recoveryThreshold,pool.failureThreshold);
             var meter=quota.quota(ip);
             servers.add(new Server(member.nodeId,ip,host==null || host.port==0 ? null : host.port,status,message,
-                    member.usedBytes,member.quotaBytes,host!=null || node==null?"":node.getName(),inDns,
+                    member.usedBytes,member.quotaBytes,host!=null || node==null?"":node.getName(),inDns,previousAddressPublished,
                     snapshot,probe,meter,meter!=null && meter.stale()));
         }
         return new PoolDetail(summary(pool),servers);

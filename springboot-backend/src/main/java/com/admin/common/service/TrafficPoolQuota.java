@@ -28,9 +28,10 @@ public class TrafficPoolQuota {
     private final Path config;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER).build();
+    private Map<String,Map<String,Quota>> quotasByAccount=Map.of();
     private volatile Map<String,Quota> quotas=Map.of();
 
-    public record Quota(long totalBytes, long usedBytes, long remainingBytes, boolean exhausted, long syncedAt) {
+    public record Quota(long totalBytes, long usedBytes, long remainingBytes, boolean exhausted, Boolean running, long syncedAt) {
         public boolean stale() { return System.currentTimeMillis()-syncedAt>STALE_MS; }
     }
 
@@ -46,31 +47,56 @@ public class TrafficPoolQuota {
             if (!Files.isRegularFile(config) || Files.size(config)>16_384) return;
             var credentials=JSON.parseObject(Files.readString(config));
             if(credentials.isEmpty() || credentials.size()>16) return;
-            var fresh=new HashMap<String,Quota>();
-            var ambiguous=new java.util.HashSet<String>();
-            boolean complete=true;
+            var nextByAccount=new HashMap<String,Map<String,Quota>>();
             long now=System.currentTimeMillis();
             for(var account:credentials.entrySet()) {
-                if (!(account.getValue() instanceof String password) || password.isBlank()) { complete=false; continue; }
+                if (!(account.getValue() instanceof String password) || password.isBlank()) continue;
                 try {
+                    var current=new HashMap<String,Quota>();
+                    var ambiguous=new java.util.HashSet<String>();
                     for(var instance:instances(account.getKey(),password)) {
                         var ip=TrafficPoolDns.normalize(instance.getString("public_ip"));
-                        Quota value=readQuota(instance,now);
-                        if(ip.isEmpty() || value==null) continue;
-                        if(fresh.putIfAbsent(ip,value)!=null) ambiguous.add(ip);
+                        if(ip.isEmpty()) continue;
+                        Quota value;
+                        try {
+                            value=readQuota(instance,now);
+                        } catch(ArithmeticException | com.alibaba.fastjson2.JSONException | NumberFormatException invalidQuota) {
+                            continue;
+                        }
+                        if(value==null) continue;
+                        if(current.putIfAbsent(ip,value)!=null) ambiguous.add(ip);
                     }
+                    ambiguous.forEach(current::remove);
+                    nextByAccount.put(account.getKey(),Map.copyOf(current));
                 } catch(IOException | RuntimeException unavailable) {
-                    complete=false;
+                    var previous=quotasByAccount.get(account.getKey());
+                    if(previous!=null) nextByAccount.put(account.getKey(),previous);
                 }
             }
-            if(!complete) quotas.forEach(fresh::putIfAbsent);
-            ambiguous.forEach(fresh::remove);
-            quotas=Map.copyOf(fresh);
+            quotasByAccount=Map.copyOf(nextByAccount);
+            quotas=joinQuotas(nextByAccount,now);
         } catch(InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch(IOException | RuntimeException unavailable) {
             // Keep the previous sample and expose its timestamp. Do not log provider credentials or payloads.
         }
+    }
+
+    static Map<String,Quota> joinQuotas(Map<String,Map<String,Quota>> accounts,long now) {
+        var quotas=new HashMap<String,Quota>();
+        var ambiguous=new java.util.HashSet<String>();
+        for(var account:accounts.values()) account.forEach((ip,quota)-> {
+            // An expired snapshot cannot make a freshly observed IP ambiguous.
+            if(now-quota.syncedAt()>STALE_MS) return;
+            if(quotas.putIfAbsent(ip,quota)!=null) ambiguous.add(ip);
+        });
+        // Keep old samples for the details view when there is no fresh one.
+        for(var account:accounts.values()) account.forEach((ip,quota)-> {
+            if(now-quota.syncedAt()>STALE_MS) quotas.merge(ip,quota,(current,previous)->
+                    current.syncedAt()>=previous.syncedAt()?current:previous);
+        });
+        ambiguous.forEach(quotas::remove);
+        return Map.copyOf(quotas);
     }
 
     static Quota readQuota(JSONObject instance,long now) {
@@ -82,7 +108,9 @@ public class TrafficPoolQuota {
         long total=allowance.add(extra==null?BigDecimal.ZERO:extra).multiply(GB).longValueExact();
         long usedBytes=used.multiply(GB).longValueExact();
         boolean exhausted=instance.getBooleanValue("traffic_exhausted") || usedBytes>=total;
-        return new Quota(total,usedBytes,exhausted?0:total-usedBytes,exhausted,now);
+        String status=instance.getString("status");
+        Boolean running=status==null || status.isBlank()?null:"Running".equalsIgnoreCase(status);
+        return new Quota(total,usedBytes,exhausted?0:total-usedBytes,exhausted,running,now);
     }
 
     private List<JSONObject> instances(String user,String password) throws IOException,InterruptedException {

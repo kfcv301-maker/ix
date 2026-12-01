@@ -9,10 +9,10 @@ public class FlowDto {
     // 转发id_类型
     private String n;
 
-    // 上传流量
+    // Wire compatibility: ingress writes to clients (client downloads).
     private Long u;
 
-    // 下载流量
+    // Wire compatibility: ingress reads from clients (client uploads).
     private Long d;
 
     /** Agent boot/session identifier, used with q for idempotent reports. */
