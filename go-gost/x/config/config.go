@@ -478,10 +478,11 @@ type ServiceConfig struct {
 }
 
 type ServiceStatus struct {
-	CreateTime int64          `yaml:"createTime" json:"createTime"`
-	State      string         `yaml:"state" json:"state"`
-	Events     []ServiceEvent `yaml:",omitempty" json:"events,omitempty"`
-	Stats      *ServiceStats  `yaml:",omitempty" json:"stats,omitempty"`
+	ActiveConnections *int           `yaml:",omitempty" json:"activeConnections,omitempty"`
+	CreateTime        int64          `yaml:"createTime" json:"createTime"`
+	State             string         `yaml:"state" json:"state"`
+	Events            []ServiceEvent `yaml:",omitempty" json:"events,omitempty"`
+	Stats             *ServiceStats  `yaml:",omitempty" json:"stats,omitempty"`
 }
 
 type ServiceEvent struct {

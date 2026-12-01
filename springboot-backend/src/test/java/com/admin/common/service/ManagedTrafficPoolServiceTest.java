@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,7 +64,7 @@ class ManagedTrafficPoolServiceTest {
         ds.setURL("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1");
         jdbc = new JdbcTemplate(ds);
         jdbc.execute("CREATE TABLE node(id BIGINT PRIMARY KEY,server_ip VARCHAR(45),ip VARCHAR(45),ddns_enabled INT,ddns_record_name VARCHAR(255),updated_time BIGINT)");
-        jdbc.execute("CREATE TABLE tunnel(id BIGINT PRIMARY KEY,in_ip VARCHAR(255),updated_time BIGINT)");
+        jdbc.execute("CREATE TABLE tunnel(id BIGINT PRIMARY KEY,in_ip VARCHAR(255),in_node_id BIGINT,out_node_id BIGINT,out_ip VARCHAR(255),updated_time BIGINT)");
         jdbc.execute("CREATE TABLE tunnel_entry_node(id BIGINT AUTO_INCREMENT PRIMARY KEY,tunnel_id BIGINT,node_id BIGINT,created_time BIGINT,status INT)");
         new TrafficPoolMigration(jdbc).migrate();
         var tx = new DataSourceTransactionManager(ds);
@@ -319,6 +320,57 @@ class ManagedTrafficPoolServiceTest {
         assertEquals(List.of("1.1.1.1"),records.stream().map(TrafficPoolDns.Record::content).toList());
         assertTrue(managed.detail(1L,pool.id()).servers().getFirst().published());
         verify(ssh,times(1)).runPoolAgentScript(any(),anyString(),contains("POOL_IDENTITY"),eq(480));
+    }
+
+    @Test void prioritizesKnownLowBalancesAndKeepsRulesThroughTheDrainWindow() throws Exception {
+        var quota = mock(TrafficPoolQuota.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(pools,"quota",quota);
+        var sync = mock(com.admin.common.task.ForwardSyncTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(pools,"syncTasks",sync);
+        when(quota.quota("8.8.4.4")).thenReturn(new TrafficPoolQuota.Quota(200,190,10,false,true,time));
+        when(quota.quota("1.1.1.1")).thenReturn(new TrafficPoolQuota.Quota(200,10,190,false,true,time));
+        var pool=managed.configure(1L,new ManagedTrafficPoolService.PoolSettings("",0,"Priority",DOMAIN,"",TOKEN,null,1));
+        managed.enrollBatch(1L,new ManagedTrafficPoolService.Batch(pool.id(),List.of(enrollment("8.8.4.4"),enrollment("1.1.1.1"))));
+        awaitState(11L,"installed"); awaitState(12L,"installed");
+        registered.get(11L).setStatus(1); registered.get(12L).setStatus(1);
+        when(observer.reported(anyLong(),anyLong())).thenReturn(true);
+        doReturn(true).when(pools).rulesReady(any(TrafficPoolState.class),anyLong());
+        var forward=new Forward();
+        forward.setId(34L); forward.setUserId(1); forward.setInPort(18080);
+        when(forwards.selectList(any())).thenReturn(List.of(forward));
+        cycle(pool.id(),0); cycle(pool.id(),20_000);
+        assertEquals(List.of("8.8.4.4"),records.stream().map(TrafficPoolDns.Record::content).toList());
+
+        pools.setRetirement(1L,pool.id(),11L,true);
+        var member=pools.members(pool.id()).stream().filter(row->row.nodeId==11L).findFirst().orElseThrow();
+        assertEquals(0,member.dnsWithdrawnAt);
+        cycle(pool.id(),40_000);
+        assertEquals(List.of("1.1.1.1"),records.stream().map(TrafficPoolDns.Record::content).toList());
+        long earliest=time+40_000+1_800_000;
+        var draining=managed.detail(1L,pool.id()).servers().stream().filter(row->row.id()==11L).findFirst().orElseThrow();
+        assertEquals(earliest,draining.earliestRetirementAt());
+        assertEquals("draining",draining.status());
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM tunnel_entry_node",Integer.class));
+
+        var services=Set.of("34_1_0_tcp","34_1_0_udp");
+        doReturn(new TrafficPoolInventory.Snapshot(services,Map.of("34_1_0_tcp",0L,"34_1_0_udp",0L),
+                earliest-1,"fixture")).when(pools).retirementInventory(eq(11L),anyLong());
+        cycle(pool.id(),1_839_999);
+        verifyNoInteractions(sync);
+
+        doReturn(new TrafficPoolInventory.Snapshot(services,Map.of("34_1_0_tcp",1L,"34_1_0_udp",0L),
+                earliest+20_000,"fixture")).when(pools).retirementInventory(eq(11L),anyLong());
+        cycle(pool.id(),1_860_000);
+        verifyNoInteractions(sync);
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM tunnel_entry_node",Integer.class));
+
+        doReturn(new TrafficPoolInventory.Snapshot(services,Map.of("34_1_0_tcp",0L,"34_1_0_udp",0L),
+                earliest+40_000,"fixture")).when(pools).retirementInventory(eq(11L),anyLong());
+        cycle(pool.id(),1_880_000);
+        assertEquals(List.of(12L),jdbc.queryForList("SELECT node_id FROM tunnel_entry_node",Long.class));
+        verify(sync).preparePoolIngressCleanup(forward,11L,Set.of("34_1_0"));
+        assertEquals("retired",managed.detail(1L,pool.id()).servers().stream()
+                .filter(row->row.id()==11L).findFirst().orElseThrow().status());
     }
 
     private ManagedTrafficPoolService.Enrollment enrollment(String ip) {

@@ -542,6 +542,10 @@ func getConfigData() ([]byte, error) {
 					CreateTime: status.CreateTime().Unix(),
 					State:      string(status.State()),
 				}
+				if counter, ok := s.(interface{ ActiveConnections() int }); ok {
+					active := counter.ActiveConnections()
+					svc.Status.ActiveConnections = &active
+				}
 				if st := status.Stats(); st != nil {
 					svc.Status.Stats = &config.ServiceStats{
 						TotalConns:   st.Get(stats.KindTotalConns),

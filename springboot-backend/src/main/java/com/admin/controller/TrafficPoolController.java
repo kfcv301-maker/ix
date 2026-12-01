@@ -25,6 +25,10 @@ public class TrafficPoolController {
     @PostMapping("/detail") public R detail(@RequestBody Selection s){return invoke(()->managed.detail(user(),s.id()));}
     @PostMapping("/configure") public R configure(@RequestBody ManagedTrafficPoolService.PoolSettings s){return invoke(()->managed.configure(user(),s));}
     @PostMapping("/enroll-batch") public R enrollBatch(@RequestBody ManagedTrafficPoolService.Batch s){return invoke(()->managed.enrollBatch(user(),s));}
+    public record Retirement(String id,long nodeId,boolean retire){ }
+    @PostMapping("/server/retirement") public R retirement(@RequestBody Retirement request){
+        return invoke(()->{pools.setRetirement(user(),request.id(),request.nodeId(),request.retire());return null;});
+    }
     @PostMapping("/server/address") public R changeAddress(@RequestBody ManagedTrafficPoolService.AddressChange s){return invoke(()->{managed.changeAddress(user(),s);return null;});}
     @PostMapping("/managed") public R managed(){return invoke(()->managed.get(user()));}
     @PostMapping("/managed/settings") public R managedSettings(@RequestBody ManagedTrafficPoolService.Settings s){return invoke(()->managed.save(user(),s));}

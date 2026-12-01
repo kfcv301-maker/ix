@@ -7,6 +7,7 @@ public class TrafficPoolState {
     public String id="",name="",mode="individual",direction="both",domain="",zoneId="",encryptedToken="",dnsStatus="disabled";
     public long revision,quotaBytes,checkedAt,lastSyncedAt;
     public int resetDay=1,probePort=443,failureThreshold=3,recoveryThreshold=2,ttl=60;
+    public int preferredEntries;
     public boolean dnsEnabled,keepLastAddress,automaticProbe;
     public List<Long> tunnelIds=new ArrayList<>();
     public PreviousDns previousDns;
@@ -20,6 +21,8 @@ public class TrafficPoolState {
         public boolean enabled=true;
         public Map<String,Health> health=new TreeMap<>();
         public long lastProbeAt;
+        public long retirementRequestedAt, dnsWithdrawnAt, retiredAt;
+        public List<String> retirementAddresses=new ArrayList<>();
         public void account(TrafficSample s,long now,int resetDay,String direction) {
             String current=cycle(now,resetDay);
             boolean reset=!cycle.isEmpty() && !cycle.equals(current);

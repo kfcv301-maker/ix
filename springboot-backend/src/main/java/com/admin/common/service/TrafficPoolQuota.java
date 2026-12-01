@@ -32,7 +32,8 @@ public class TrafficPoolQuota {
     private volatile Map<String,Quota> quotas=Map.of();
 
     public record Quota(long totalBytes, long usedBytes, long remainingBytes, boolean exhausted, Boolean running, long syncedAt) {
-        public boolean stale() { return System.currentTimeMillis()-syncedAt>STALE_MS; }
+        public boolean stale() { return stale(System.currentTimeMillis()); }
+        boolean stale(long now) { return now-syncedAt>STALE_MS; }
     }
 
     public TrafficPoolQuota(@Value("${traffic-pool.od.credentials-file:/app/config/traffic-pool-od.json}") String path) {

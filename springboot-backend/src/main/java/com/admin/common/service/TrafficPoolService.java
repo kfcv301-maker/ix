@@ -1,6 +1,9 @@
 package com.admin.common.service;
 
 import com.admin.mapper.NodeMapper;
+import com.admin.common.task.ForwardSyncTaskService;
+import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Lazy;
 import com.admin.mapper.TunnelMapper;
 import com.admin.mapper.ForwardMapper;
 import com.admin.common.utils.TunnelIngressNodeResolver;
@@ -26,6 +29,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class TrafficPoolService {
     public static final String MANAGED_ID = "00000000-0000-4000-8000-000000000001";
     static final String MANAGED_NAME = "独立流量池";
+    private static final long RETIREMENT_GRACE_MS = TimeUnit.MINUTES.toMillis(30);
+    private static final long RETIREMENT_INVENTORY_MS = TimeUnit.MINUTES.toMillis(2);
+    private static final java.util.regex.Pattern INGRESS_SERVICE =
+            java.util.regex.Pattern.compile("([0-9]+)_([0-9]+)_[0-9]+_(tcp|udp)");
+
+    @Resource private TrafficPoolQuota quota;
+    @Resource @Lazy private ForwardSyncTaskService syncTasks;
     private final JdbcTemplate jdbc;private final NodeGroupService groups;private final NodeMapper nodes;
     private final TunnelMapper tunnels;private final ForwardMapper forwards;private final ForwardPortReservationService ports;
     private final TunnelIngressNodeResolver ingress;private final TrafficPoolDns dns;private final TrafficPoolObserver observer;
@@ -139,7 +149,7 @@ public class TrafficPoolService {
         }
         result.put("members",detail);result.put("usedBytes",used);result.put("totalBytes","shared".equals(p.mode)?p.quotaBytes:total);
         result.put("remainingBytes","shared".equals(p.mode)?Math.max(0,p.quotaBytes-used):rows.stream().filter(m->m.quotaBytes>0).mapToLong(m->Math.max(0,m.quotaBytes-m.usedBytes)).sum());
-        result.put("accounting","estimate");result.put("desiredAddresses",TrafficPoolDns.desired(rows));
+        result.put("accounting","estimate");result.put("desiredAddresses",desiredAddresses(p,rows,clock.millis()));
         return result;
     }
     public Map<String,Object> save(Long user,Settings s) {
@@ -305,7 +315,8 @@ public class TrafficPoolService {
             }
             p.checkedAt=now;
             if(!p.dnsEnabled){p.dnsStatus="disabled";persist(p);return;}
-            var desired=TrafficPoolDns.desired(rows);
+            var desired=desiredAddresses(p,rows,now);
+            List<TrafficPoolDns.Record> readback = null;
             try {
                 String token=crypto(p).decryptString(p.encryptedToken);var records=dns.list(p.zoneId,p.domain,token);
                 var changes=dns.plan(records,owner(p),desired);
@@ -325,10 +336,143 @@ public class TrafficPoolService {
                     p.lastSyncedAt=clock.millis();
                     if (p.previousDns != null && !desired.isEmpty()) retirePreviousDns(p);
                 }
+                readback=after;
             } catch(RuntimeException failed) {p.dnsStatus="dns_error";}
+            if(readback!=null && p.previousDns==null && rows.stream().anyMatch(m->m.retirementRequestedAt>0 && m.retiredAt==0))
+                reconcileRetirements(p,rows,readback,clock.millis());
             persist(p);
         });
     }
+    private record EntryCandidate(String ip, Long remainingBytes, boolean published) { }
+
+    List<String> desiredAddresses(TrafficPoolState pool,List<TrafficPoolState.Member> rows,long now) {
+        if(pool.preferredEntries<=0 || quota==null) return TrafficPoolDns.desired(rows);
+        var published=pool.publishedAddresses==null?Set.<String>of():new HashSet<>(pool.publishedAddresses);
+        var candidates=new ArrayList<EntryCandidate>();
+        for(var member:rows) {
+            if(!member.enabled || !"healthy".equals(member.status)) continue;
+            for(String ip:boundIps(nodes.selectById(member.nodeId))) {
+                var health=member.health.get(ip);
+                if(health==null || !health.eligible) continue;
+                var sample=quota.quota(ip);
+                boolean known=sample!=null && !sample.stale(now) && sample.running()!=null;
+                if(known && (!sample.running() || sample.exhausted() || sample.remainingBytes()==0)) continue;
+                candidates.add(new EntryCandidate(ip,known?sample.remainingBytes():null,published.contains(ip)));
+            }
+        }
+        Comparator<EntryCandidate> order=Comparator.comparing(EntryCandidate::remainingBytes,
+                Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(EntryCandidate::published,Comparator.reverseOrder()).thenComparing(EntryCandidate::ip);
+        return candidates.stream().sorted(order).map(EntryCandidate::ip).distinct().limit(pool.preferredEntries).toList();
+    }
+
+    static long retirementAt(TrafficPoolState pool,TrafficPoolState.Member member) {
+        return member.dnsWithdrawnAt==0?0:member.dnsWithdrawnAt+Math.max(RETIREMENT_GRACE_MS,pool.ttl*1000L);
+    }
+
+    public void setRetirement(Long user,String poolId,long nodeId,boolean retire) {
+        groups.admin(user);
+        tx.executeWithoutResult(transaction -> {
+            var pool=load(poolId,true);
+            if(!pool.dnsEnabled || pool.tunnelIds.size()!=1 || !pool.automaticProbe && !MANAGED_ID.equals(pool.id))
+                throw new IllegalArgumentException("请在已配置自动解析的独立流量池下架服务器");
+            var rows=members(poolId);
+            var row=rows.stream().filter(member->member.nodeId==nodeId).findFirst()
+                    .orElseThrow(()->new IllegalArgumentException("节点不属于这个流量池"));
+            if(row.retiredAt>0) throw new IllegalStateException("服务器已移出入口");
+            if(retire==(row.retirementRequestedAt>0)) return;
+            if(retire) {
+                var replacement=rows.stream().filter(member->member.nodeId!=nodeId).toList();
+                if(desiredAddresses(pool,replacement,clock.millis()).isEmpty())
+                    throw new IllegalStateException("需要至少一台健康的备用入口");
+                var addresses=new TreeSet<>(boundIps(nodes.selectById(nodeId)));
+                addresses.addAll(row.health.keySet());
+                if(addresses.isEmpty()) throw new IllegalStateException("无法确认此节点的解析地址");
+                row.retirementAddresses=new ArrayList<>(addresses);
+                row.retirementRequestedAt=clock.millis();
+                row.enabled=false;
+                event(pool.id,"retirement_requested","节点 "+nodeId+" 下架，等待 DNS 确认");
+            } else {
+                row.retirementAddresses.clear();
+                row.retirementRequestedAt=0;
+                row.enabled=true;
+                row.status="waiting_rules";
+                event(pool.id,"retirement_cancelled","取消节点 "+nodeId+" 下架");
+            }
+            row.dnsWithdrawnAt=0;
+            member(row);
+        });
+    }
+
+    TrafficPoolInventory.Snapshot retirementInventory(long nodeId,long now) {
+        return TrafficPoolInventory.current(nodeId,now);
+    }
+
+    private void reconcileRetirements(TrafficPoolState pool,List<TrafficPoolState.Member> rows,
+                                      List<TrafficPoolDns.Record> records,long now) {
+        var published=records.stream().filter(record->Set.of("A","AAAA").contains(record.type()))
+                .map(record->TrafficPoolDns.normalize(record.content())).collect(java.util.stream.Collectors.toSet());
+        for(var member:rows) {
+            if(member.retirementRequestedAt==0 || member.retiredAt!=0) continue;
+            if(member.retirementAddresses.stream().anyMatch(published::contains)) {
+                if(member.dnsWithdrawnAt!=0){member.dnsWithdrawnAt=0;member(member);}
+                continue;
+            }
+            if(member.dnsWithdrawnAt==0) {
+                member.dnsWithdrawnAt=now;
+                member(member);
+                event(pool.id,"retirement_dns_withdrawn","节点 "+member.nodeId+" 已撤解析，开始保留规则");
+                continue;
+            }
+            if(now<retirementAt(pool,member) || published.isEmpty() || pool.tunnelIds.size()!=1) continue;
+            var inventory=retirementInventory(member.nodeId,now);
+            if(inventory==null || inventory.at()<retirementAt(pool,member) || now-inventory.at()>RETIREMENT_INVENTORY_MS) continue;
+            finishRetirement(pool,member,rows,inventory,published,now);
+        }
+    }
+
+    private void finishRetirement(TrafficPoolState pool,TrafficPoolState.Member retired,List<TrafficPoolState.Member> rows,
+                                  TrafficPoolInventory.Snapshot inventory,Set<String> published,long now) {
+        long tunnelId=pool.tunnelIds.getFirst();
+        if(jdbc.queryForList("SELECT id FROM tunnel WHERE id=? FOR UPDATE",tunnelId).isEmpty()) return;
+        var tunnel=tunnels.selectById(tunnelId);
+        if(tunnel==null || !Objects.equals(tunnel.getType(),1)) return;
+        var entries=ingress.resolveNodeIds(tunnel);
+        if(!entries.contains(retired.nodeId)) return;
+        Long replacement=rows.stream().filter(m->m.enabled && m.nodeId!=retired.nodeId && entries.contains(m.nodeId)
+                        && "healthy".equals(m.status) && boundIps(nodes.selectById(m.nodeId)).stream().anyMatch(published::contains))
+                .map(m->m.nodeId).findFirst().orElse(null);
+        if(replacement==null) return;
+
+        var rules=forwards.selectList(new QueryWrapper<Forward>().eq("tunnel_id",tunnelId));
+        var byId=new HashMap<String,Forward>();
+        rules.forEach(rule->byId.put(String.valueOf(rule.getId()),rule));
+        var bases=new HashMap<Long,Set<String>>();
+        for(var name:inventory.names()) {
+            var match=INGRESS_SERVICE.matcher(name);
+            if(!match.matches()) continue;
+            var rule=byId.get(match.group(1));
+            if(rule==null || !String.valueOf(rule.getUserId()).equals(match.group(2))) continue;
+            if(!Objects.equals(inventory.connections().get(name),0L)) return;
+            bases.computeIfAbsent(rule.getId(),ignored->new TreeSet<>()).add(name.substring(0,name.lastIndexOf('_')));
+        }
+
+        if(Objects.equals(tunnel.getInNodeId(),retired.nodeId)) {
+            jdbc.update("UPDATE tunnel SET in_node_id=?,updated_time=? WHERE id=?",replacement,now,tunnelId);
+        }
+        if(Objects.equals(tunnel.getOutNodeId(),retired.nodeId)) {
+            String replacementIp=boundIps(nodes.selectById(replacement)).getFirst();
+            jdbc.update("UPDATE tunnel SET out_node_id=?,out_ip=?,updated_time=? WHERE id=?",
+                    replacement,replacementIp,now,tunnelId);
+        }
+        jdbc.update("DELETE FROM tunnel_entry_node WHERE tunnel_id=? AND node_id=?",tunnelId,retired.nodeId);
+        for(var rule:rules) syncTasks.preparePoolIngressCleanup(rule,retired.nodeId,
+                bases.getOrDefault(rule.getId(),Set.of()));
+        retired.retiredAt=now;
+        member(retired);
+        event(pool.id,"retirement_detached","节点 "+retired.nodeId+" 已移出入口，提交转发清理");
+    }
+
     private void retirePreviousDns(TrafficPoolState pool) {
         var previous = pool.previousDns;
         String token = crypto(pool.id,previous.zoneId(),previous.domain()).decryptString(previous.encryptedToken());
