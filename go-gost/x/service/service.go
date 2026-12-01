@@ -362,12 +362,6 @@ func (s *defaultService) Close() error {
 	return s.closeErr
 }
 
-func (s *defaultService) ActiveConnections() int {
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	return len(s.conns)
-}
-
 func (s *defaultService) trackConnection(conn net.Conn) bool {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()

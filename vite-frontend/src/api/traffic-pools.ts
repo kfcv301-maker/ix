@@ -50,7 +50,6 @@ export interface ConfiguredPool {
   dnsStatus: string;
   tunnelId: number | null;
   probePort: number;
-  preferredEntries?: number;
 }
 
 export interface PoolMonitor {
@@ -95,8 +94,6 @@ export type ConfiguredServer = Omit<ManagedPoolServer, 'port'> & {
   name: string;
   published: boolean | null;
   previousAddressPublished?: boolean;
-  dnsWithdrawnAt?: number;
-  earliestRetirementAt?: number;
   monitor?: PoolMonitor | null;
   probe?: PoolProbe;
   providerQuota?: ProviderQuota | null;
@@ -111,7 +108,6 @@ export interface PoolSettings {
   zoneId: string;
   token: string;
   tunnelId: number | null;
-  preferredEntries?: number;
 }
 
 export interface PoolServerInput {
@@ -142,7 +138,5 @@ export const configurePool = (settings: PoolSettings) =>
   Network.post<ConfiguredPool>('/traffic-pool/configure', settings);
 export const enrollPoolServers = (id: string, servers: PoolServerInput[]) =>
   Network.post<{ index: number; accepted: boolean; message: string | null }[]>('/traffic-pool/enroll-batch', { id, servers });
-export const setPoolServerRetirement = (data: { id: string; nodeId: number; retire: boolean }) =>
-  Network.post('/traffic-pool/server/retirement', data);
 export const changePoolServerAddress = (data: { id: string; nodeId: number; ip: string; username: string; password: string }) =>
   Network.post('/traffic-pool/server/address', data);

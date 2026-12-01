@@ -41,7 +41,7 @@ public interface ForwardSyncTaskMapper extends BaseMapper<ForwardSyncTask> {
 
     @Update("UPDATE forward_sync_task SET task_status = 'cancelled', updated_time = #{now} "
             + "WHERE forward_id = #{forwardId} AND status = 1 "
-            + "AND operation <> 'pool_cleanup' AND task_status <> 'cancelled'")
+            + "AND task_status <> 'cancelled'")
     int cancelOperationsForForward(@Param("forwardId") Long forwardId, @Param("now") Long now);
 
     @Update("UPDATE forward_sync_task SET task_status = 'cancelled', updated_time = #{now} "
@@ -84,7 +84,7 @@ public interface ForwardSyncTaskMapper extends BaseMapper<ForwardSyncTask> {
             + "SUM(CASE WHEN task_status = 'running' THEN 1 ELSE 0 END) AS runningTasks, "
             + "SUM(CASE WHEN attempts > 0 AND task_status != 'succeeded' THEN 1 ELSE 0 END) AS retriedTasks, "
             + "MAX(last_error) AS lastError, MAX(updated_time) AS latestTime "
-            + "FROM forward_sync_task WHERE status = 1 AND operation <> 'pool_cleanup' "
+            + "FROM forward_sync_task WHERE status = 1 "
             + "AND (task_status IN ('pending', 'running') OR (operation = 'retarget' AND task_status = 'succeeded')) "
             + "AND forward_id IN <foreach collection='forwardIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "GROUP BY forward_id, operation_id "

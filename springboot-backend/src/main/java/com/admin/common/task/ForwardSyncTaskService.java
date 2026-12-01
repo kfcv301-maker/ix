@@ -62,7 +62,6 @@ public class ForwardSyncTaskService {
     private static final String OPERATION_RESUME = "resume";
     private static final String OPERATION_DELETE = "delete";
     private static final String OPERATION_CLEANUP = "cleanup";
-    private static final String OPERATION_POOL_CLEANUP = "pool_cleanup";
     public static final String OPERATION_RETARGET = "retarget";
     private static final long WAIT_FOR_CONNECTION = Long.MAX_VALUE;
     private final Object[] endpointLocks = new Object[512];
@@ -192,45 +191,6 @@ public class ForwardSyncTaskService {
             try { forwardSyncTaskExecutor.dispatchOperation(operationId); }
             catch (RuntimeException e) { log.warn("节点清理任务等待定时重试: {}", operationId); }
         });
-    }
-
-    /** Called only after the pool has confirmed DNS withdrawal and detached this single ingress. */
-    @Transactional
-    public void preparePoolIngressCleanup(Forward forward,Long nodeId,Set<String> observedNames) {
-        long now=System.currentTimeMillis();
-        var names=new LinkedHashSet<>(observedNames);
-        names.addAll(userTunnelAliasService.legacyNames(forward,findUserTunnel(forward)));
-        names.add(serviceName(forward));
-        String operation=UUID.randomUUID().toString();
-        for(String name:names) {
-            var task=newTask(operation,forward,nodeId,ENDPOINT_INGRESS,OPERATION_POOL_CLEANUP,name,ForwardStatus.DELETING,now);
-            if(forwardSyncTaskMapper.insert(task)!=1) throw new IllegalStateException("流量池入口清理任务保存失败");
-        }
-        runAfterCommit(()-> {
-            try { forwardSyncTaskExecutor.dispatchOperation(operation); }
-            catch(RuntimeException busy) { log.warn("流量池入口清理等待定时重试: {}",operation); }
-        });
-    }
-
-    private void executePoolIngressCleanup(ForwardSyncTask task,long now) {
-        Forward forward=forwardService.getById(task.getForwardId());
-        Tunnel tunnel=forward==null?null:tunnelService.getById(forward.getTunnelId());
-        if(tunnel!=null && ingressNodeResolver.isIngressNode(tunnel,task.getNodeId())) {
-            forwardSyncTaskMapper.markCancelled(task.getId(),now);
-            return;
-        }
-        String failure=deleteIngress(task.getNodeId(),task.getServiceName(),false);
-        if(failure!=null && nodeMapper.selectById(task.getNodeId())!=null) {
-            forwardSyncTaskMapper.markRetry(task.getId(),failure,nextRetryTime(task,now),now);
-            return;
-        }
-        if(forwardSyncTaskMapper.markSucceeded(task.getId(),now)==1) {
-            if(forwardSyncTaskMapper.selectByOperationId(task.getOperationId()).stream()
-                    .allMatch(item->TASK_SUCCEEDED.equals(item.getTaskStatus()))) {
-                forwardPortReservationService.releaseIngress(task.getForwardId(),task.getNodeId());
-                forwardSyncTaskMapper.deleteByOperationId(task.getOperationId());
-            }
-        }
     }
 
     /** A cancelled resume can arrive after deletion; persist another cleanup for its late ACK. */
@@ -440,10 +400,6 @@ public class ForwardSyncTaskService {
                 executeCleanup(task, now);
                 return;
             }
-            if (OPERATION_POOL_CLEANUP.equals(task.getOperation())) {
-                executePoolIngressCleanup(task,now);
-                return;
-            }
             Forward forward = forwardService.getById(task.getForwardId());
             if (forward == null) {
                 forwardSyncTaskMapper.markSucceeded(task.getId(), now);
@@ -456,11 +412,6 @@ public class ForwardSyncTaskService {
 
             if (OPERATION_RESUME.equals(task.getOperation())) {
                 Tunnel currentTunnel = tunnelService.getById(forward.getTunnelId());
-                if(currentTunnel!=null && ENDPOINT_INGRESS.equals(task.getEndpoint())
-                        && !ingressNodeResolver.isIngressNode(currentTunnel,task.getNodeId())) {
-                    forwardSyncTaskMapper.markCancelled(taskId,now);
-                    return;
-                }
                 String denied = currentTunnel == null ? "隧道不存在" : resumeDeniedReason(forward, currentTunnel);
                 if (denied != null) {
                     self.queueSafetyPause(forward.getId());

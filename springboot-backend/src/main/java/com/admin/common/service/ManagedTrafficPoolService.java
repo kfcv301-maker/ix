@@ -74,10 +74,7 @@ public class ManagedTrafficPoolService {
         @Override public String toString() { return "PoolSettings[redacted]"; }
     }
     public record PoolSettings(String id, long revision, String name, String domain, String zoneId,
-                               String token, Long tunnelId, Integer preferredEntries) {
-        public PoolSettings(String id, long revision, String name, String domain, String zoneId, String token, Long tunnelId) {
-            this(id,revision,name,domain,zoneId,token,tunnelId,null);
-        }
+                               String token, Long tunnelId) {
         @Override public String toString() { return "PoolSettings[redacted]"; }
     }
     public record Enrollment(String ip, int port, String password, String panelOrigin, long usedBytes, long quotaBytes,
@@ -96,8 +93,7 @@ public class ManagedTrafficPoolService {
     }
     public record Server(long id, String ip, Integer port, String status, String message, long usedBytes, long quotaBytes,
                          String name, Boolean published, boolean previousAddressPublished, WebSocketServer.PoolMonitor monitor, ProbeView probe,
-                         TrafficPoolQuota.Quota providerQuota, boolean providerQuotaStale,
-                         long dnsWithdrawnAt, long earliestRetirementAt) { }
+                         TrafficPoolQuota.Quota providerQuota, boolean providerQuotaStale) { }
     public record ProbeView(int port, long checkedAt, String result, Long elapsedMs,
                             long lastReportAt, boolean reporting, Long inventoryAt,
                             int rulesExpected, int tcpRules, int udpRules,
@@ -105,7 +101,7 @@ public class ManagedTrafficPoolService {
     public record View(long revision, String domain, boolean hasToken, String dnsStatus, Long tunnelId,
                        List<Server> servers) { }
     public record PoolSummary(String id, String name, long revision, String domain, String zoneId, boolean hasToken,
-                              String dnsStatus, Long tunnelId, int probePort, int preferredEntries) { }
+                              String dnsStatus, Long tunnelId, int probePort) { }
     public record PoolDetail(PoolSummary pool, List<Server> servers) { }
     private record Host(long id, String ip, int port, String fingerprint, String state, String message, long updatedAt) {
         String currentState(boolean active) {
@@ -128,7 +124,7 @@ public class ManagedTrafficPoolService {
     private PoolSummary summary(TrafficPoolState pool) {
         return new PoolSummary(pool.id,pool.name,pool.revision,pool.domain,pool.zoneId,
                 !pool.encryptedToken.isEmpty(),pool.dnsStatus,
-                pool.tunnelIds.isEmpty()?null:pool.tunnelIds.getFirst(),pool.probePort,pool.preferredEntries);
+                pool.tunnelIds.isEmpty()?null:pool.tunnelIds.getFirst(),pool.probePort);
     }
 
     private PoolDetail detail(TrafficPoolState pool) {
@@ -152,7 +148,6 @@ public class ManagedTrafficPoolService {
                 message = "failed".equals(state) && host.message == null ? "安装中断，请重试" : host.message;
             }
             if (host == null && !member.enabled) status = "maintenance";
-            if (member.retirementRequestedAt>0) status = member.retiredAt>0 ? "retired" : "draining";
             Boolean inDns = published == null ? null : !ip.isBlank() && published.contains(ip);
             boolean previousAddressPublished = published != null && published.stream()
                     .anyMatch(address -> !address.equals(ip) && member.health.containsKey(address));
@@ -168,8 +163,7 @@ public class ManagedTrafficPoolService {
             var meter=quota.quota(ip);
             servers.add(new Server(member.nodeId,ip,host==null || host.port==0 ? null : host.port,status,message,
                     member.usedBytes,member.quotaBytes,host!=null || node==null?"":node.getName(),inDns,previousAddressPublished,
-                    snapshot,probe,meter,meter!=null && meter.stale(),member.dnsWithdrawnAt,
-                    TrafficPoolService.retirementAt(pool,member)));
+                    snapshot,probe,meter,meter!=null && meter.stale()));
         }
         return new PoolDetail(summary(pool),servers);
     }
@@ -199,8 +193,6 @@ public class ManagedTrafficPoolService {
         String domain = TrafficPoolService.domain(settings.domain);
         if (domain.isEmpty()) throw new IllegalArgumentException("请填写入口域名");
         String name = NodeGroupService.name(settings.name);
-        if(settings.preferredEntries!=null && (settings.preferredEntries<0 || settings.preferredEntries>64))
-            throw new IllegalArgumentException("优先入口数必须为 0 到 64");
         boolean create = settings.id == null || settings.id.isBlank();
         String id = create ? UUID.randomUUID().toString() : NodeGroupService.id(settings.id);
         var before = create ? null : legacy ? readPool() : pools.load(id,false);
@@ -242,7 +234,6 @@ public class ManagedTrafficPoolService {
                 }
                 pool.id=id;
                 pool.name=name;
-                if(settings.preferredEntries!=null) pool.preferredEntries=settings.preferredEntries;
                 pool.domain=domain;
                 pool.zoneId=zone;
                 pool.encryptedToken=pools.crypto(pool).encrypt(token);
@@ -343,8 +334,6 @@ public class ManagedTrafficPoolService {
                 if (currentPool.revision!=pool.revision || currentPool.probePort!=pool.probePort
                         || !poolOwnsHost(pool.id,input.nodeId))
                     throw new IllegalStateException("流量池设置已变化，请重试");
-                if(pools.members(pool.id).stream().anyMatch(m->m.nodeId==input.nodeId && m.retirementRequestedAt>0))
-                    throw new IllegalStateException("下架中的服务器不能更换地址");
                 var current=jdbc.query("SELECT "+HOST_COLUMNS+" FROM traffic_pool_host WHERE node_id=? FOR UPDATE",
                         this::host,input.nodeId);
                 if (!current.equals(List.of(previous)))

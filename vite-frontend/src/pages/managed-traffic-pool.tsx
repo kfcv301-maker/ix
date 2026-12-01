@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getTunnelList } from '@/api';
 import {
-  changePoolServerAddress, configurePool, enrollPoolServers, getConfiguredPool, listConfiguredPools, setPoolServerRetirement,
+  changePoolServerAddress, configurePool, enrollPoolServers, getConfiguredPool, listConfiguredPools,
   getPoolEnrollment, savePoolEnrollment, type ConfiguredPool, type ConfiguredServer, type PoolEnrollment, type PoolSettings,
 } from '@/api/traffic-pools';
 import { ConsoleIcon } from '@/components/console-ui';
@@ -23,8 +23,6 @@ const states: Record<string, { label: string; tone: string }> = {
   offline: { label: '离线', tone: 'offline' },
   report_stale: { label: '离线', tone: 'offline' },
   maintenance: { label: '已停用', tone: 'muted' },
-  draining: { label: '下架等待中', tone: 'warn' },
-  retired: { label: '已移出入口', tone: 'muted' },
   missing: { label: '离线', tone: 'offline' },
 };
 const tcpStates: Record<string, string> = {
@@ -99,7 +97,7 @@ function serverRow(key: number, server?: ConfiguredServer): ServerRow {
 
 function poolSettings(pool?: ConfiguredPool): PoolSettings {
   return { id: pool?.id ?? '', name: pool?.name ?? '', domain: pool?.domain ?? '', zoneId: '',
-    token: '', revision: pool?.revision ?? 0, tunnelId: pool?.tunnelId ?? null, preferredEntries: pool?.preferredEntries ?? 0 };
+    token: '', revision: pool?.revision ?? 0, tunnelId: pool?.tunnelId ?? null };
 }
 
 export default function ManagedTrafficPoolPage() {
@@ -219,21 +217,6 @@ export default function ManagedTrafficPoolPage() {
       void reloadDetail(installPool.id);
     } catch (failure) {
       setFormError(failure instanceof Error ? failure.message : '无法保存接入设置');
-    } finally {
-      setBusy(false);
-    }
-  };
-  const retireServer = async (target: ConfiguredPool, server: ConfiguredServer, retire: boolean) => {
-    if (busy) return;
-    if (retire && !window.confirm('先撤下这台服务器的 DNS。确认撤下后规则至少保留 30 分钟，并等现有连接结束。确定下架？')) return;
-    setBusy(true);
-    try {
-      const reply = await setPoolServerRetirement({ id: target.id, nodeId: server.id, retire });
-      if (reply.code !== 0) throw new Error(reply.msg || '更新下架状态失败');
-      toast.success(retire ? '已提交下架' : '已取消下架');
-      await reloadDetail(target.id);
-    } catch (failure) {
-      toast.error(failure instanceof Error ? failure.message : '更新下架状态失败');
     } finally {
       setBusy(false);
     }
@@ -370,8 +353,6 @@ export default function ManagedTrafficPoolPage() {
             ? tunnels.find(tunnel => tunnel.id === pool.tunnelId)?.name ?? ('隧道 #' + pool.tunnelId)
             : '首台服务器安装后创建'}</strong></div>
           <div><span className="pool-muted">DNS</span><strong>{dnsStates[pool.dnsStatus] ?? '解析同步中'}</strong></div>
-          <div><span className="pool-muted">新连接入口</span><strong>{pool.preferredEntries
-            ? '余量较少优先 · ' + pool.preferredEntries + ' 台' : '全部健康入口'}</strong></div>
         </div>
       </section>
       <section className="pool-card" aria-label="服务器列表">
@@ -415,9 +396,6 @@ export default function ManagedTrafficPoolPage() {
               <code className="block break-all">{server.ip || '—'}</code>
               {server.port && <small className="pool-muted">SSH {server.port}</small>}
               {server.message && <p className="pool-muted">{server.message}</p>}
-              {server.status === 'draining' && <small className="pool-muted">{server.earliestRetirementAt
-                ? '保留规则至少至 ' + time(server.earliestRetirementAt) + '，随后等待连接释放'
-                : '等待确认 DNS 已撤下'}</small>}
             </div>
             <div className="pool-server-usage min-w-0">
               {quota ? <><strong>{gb(quota.remainingBytes)}</strong><small className="pool-muted block">云商剩余{server.providerQuotaStale && ' · 数据已过期'}</small></>
@@ -427,12 +405,7 @@ export default function ManagedTrafficPoolPage() {
               {server.published != null && <span className="pool-muted">{server.published ? '已加入解析'
                 : server.previousAddressPublished ? '旧地址仍在解析' : '未加入解析'}</span>}
               <span className={'pool-pill ' + tone}>{label}</span>
-              {server.status === 'draining' && <Button size="sm" variant="light" isDisabled={busy}
-                onPress={() => void retireServer(pool,server,false)}>取消下架</Button>}
-              {pool.tunnelId && ['healthy','offline','report_stale','confirming','maintenance'].includes(server.status) &&
-                <Button size="sm" color="warning" variant="light" isDisabled={busy}
-                  onPress={() => void retireServer(pool,server,true)}>下架</Button>}
-              {server.port != null && !['installing','draining','retired'].includes(server.status) && <Button size="sm" variant="light"
+              {server.port != null && server.status !== 'installing' && <Button size="sm" variant="light"
                 onPress={() => openServers(pool, server, server.status === 'failed' ? 'retry' : 'address')}>
                 {server.status === 'failed' ? '重试' : '更换 IP'}</Button>}
             </div>
@@ -450,11 +423,6 @@ export default function ManagedTrafficPoolPage() {
               onChange={e => setSettings({ ...settings, name: e.target.value })}/></label>
             <label className="pool-field">入口域名<input required maxLength={253} value={settings.domain} placeholder="pool.example.com"
               onChange={e => setSettings({ ...settings, domain: e.target.value, tunnelId: settingsPool?.tunnelId ?? null })}/></label>
-            <label className="pool-field">优先发布入口数
-              <input type="number" min={0} max={64} step={1} value={settings.preferredEntries ?? 0}
-                onChange={e => setSettings({ ...settings, preferredEntries: e.target.valueAsNumber || 0 })}/>
-              <small>0 发布全部健康入口。填入台数时，优先发布剩余流量较少的健康服务器。</small>
-            </label>
             <label className="pool-field">隧道<select value={settings.tunnelId ?? ''} disabled={Boolean(settingsPool?.tunnelId)}
               onChange={e => setSettings({ ...settings, tunnelId: e.target.value ? Number(e.target.value) : null })}>
               <option value="">自动创建专用隧道</option>

@@ -93,11 +93,6 @@ public class ForwardPortReservationService {
         if (forwardId != null) forwardPortReservationMapper.deleteByForwardId(forwardId);
     }
 
-    public void releaseIngress(Long forwardId,Long nodeId) {
-        forwardPortReservationMapper.delete(new QueryWrapper<ForwardPortReservation>()
-                .eq("forward_id",forwardId).eq("node_id",nodeId).eq("endpoint","ingress"));
-    }
-
     public List<ForwardPortReservation> claimsForForward(Long forwardId) {
         return forwardPortReservationMapper.selectList(
                 new QueryWrapper<ForwardPortReservation>().eq("forward_id", forwardId));

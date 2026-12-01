@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
 	"github.com/go-gost/x/config"
-	"github.com/go-gost/x/registry"
 )
 
 func TestFreshAgentReportsExplicitEmptyRegistries(t *testing.T) {
@@ -58,48 +56,6 @@ func TestInventoryReportPreservesExistingServiceAndNormalizesEmptyRegistries(t *
 	if string(payload.Chains) != "[]" || string(payload.Limiters) != "[]" {
 		t.Fatal("empty registries were not authoritative")
 	}
-}
-
-func TestInventoryReportsTrackedUDPSessionsWithoutListenerConnectionStats(t *testing.T) {
-	const name = "91_7_9_udp"
-	previous := config.Global()
-	config.Set(&config.Config{Services: []*config.ServiceConfig{{Name: name}}})
-	t.Cleanup(func() { config.Set(previous) })
-
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	service := &defaultService{listener: &closeTestListener{ln}, status: &Status{}, conns: make(map[net.Conn]struct{})}
-	if err := registry.ServiceRegistry().Register(name, service); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { registry.ServiceRegistry().Unregister(name) })
-	a, b := net.Pipe()
-	defer b.Close()
-	if !service.trackConnection(a) {
-		t.Fatal("connection was rejected")
-	}
-	defer a.Close()
-	verify := func(expected int) {
-		t.Helper()
-		body, err := getConfigData()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var cfg config.Config
-		if err := json.Unmarshal(body, &cfg); err != nil {
-			t.Fatal(err)
-		}
-		active := cfg.Services[0].Status.ActiveConnections
-		if active == nil || *active != expected {
-			t.Fatalf("expected explicit count %d for UDP: %s", expected, body)
-		}
-	}
-	verify(1)
-	service.releaseConnection(a)
-	verify(0)
 }
 
 func TestFreshAgentHTTPReportUsesCompleteInventory(t *testing.T) {
