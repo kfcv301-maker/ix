@@ -336,7 +336,9 @@ with open(path,'w') as target: json.dump(data,target)
 PY
 AGENT_RELEASE="$RELEASE" AGENT_RELEASE_BASE="$BASE" bash "$WORK/install.sh" --config-file "$WORK/config.json"
 
-# Optional node-to-panel observer; legacy panels omit the field and keep the old behavior.
-if [[ -f "$WORK/airport-address-reporter.py" ]]; then
-  python3 "$WORK/airport-address-reporter.py" --install --root /etc/flux-panel-agent
+# The observer accepts only HTTPS origins and runs after the Agent starts.
+if [[ "$PANEL" == https://* && -f "$WORK/airport-address-reporter.py" ]]; then
+  if ! python3 "$WORK/airport-address-reporter.py" --install --root /etc/flux-panel-agent; then
+    printf '[WARN] 节点 Agent 已安装，机场地址上报组件安装失败。\n' >&2
+  fi
 fi
