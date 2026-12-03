@@ -74,7 +74,7 @@ cors:
 
 agent:
   install:
-    release: ${AGENT_INSTALL_RELEASE:1.4.16}
+    release: ${AGENT_INSTALL_RELEASE:1.4.17}
 
 # Opt-in bridge; capture transport identity before Spring rewrites forwarded headers.
 # Never enable until the actual proxy chain and ingress/egress IP equivalence are verified.
@@ -91,7 +91,7 @@ vps:
   backend-install:
     # The stable installer URL remains unchanged; this pins the backend source
     # version it installs on the VPS.
-    release: ${VPS_BACKEND_INSTALL_RELEASE:1.4.16}
+    release: ${VPS_BACKEND_INSTALL_RELEASE:1.4.17}
   security:
     # User-submitted VPSes are always public-only. This opt-in only permits
     # administrator inventory to use RFC1918 / ULA addresses.

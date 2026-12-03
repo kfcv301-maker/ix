@@ -116,7 +116,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     @Value("${jwt-secret}")
     private String jwtSecret;
 
-    @Value("${agent.install.release:1.4.16}")
+    @Value("${agent.install.release:1.4.17}")
     private String agentInstallRelease;
 
     private volatile AESCrypto ddnsCrypto;
