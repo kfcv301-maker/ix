@@ -41,6 +41,10 @@ test('missing data and unsynchronized DNS remain unverified instead of showing z
   assert.equal(pending.published, null);
   assert.equal(pending.serving, null);
   assert.equal(pending.online, 1);
+  const missingPublication = summarizePool([server({ published: undefined })], 'synced');
+  assert.equal(missingPublication.published, null);
+  assert.equal(missingPublication.serving, null);
+  assert.equal(missingPublication.availableBytes, null);
   assert.equal(summarizePool([server({ providerQuota: null })], 'synced').availableBytes, null);
   assert.equal(summarizePool([], 'synced').availableBytes, 0);
   assert.equal(summarizePool([], 'synced').serving, 0);

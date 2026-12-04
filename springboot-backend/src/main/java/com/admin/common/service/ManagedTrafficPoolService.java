@@ -77,10 +77,10 @@ public class ManagedTrafficPoolService {
                                String token, Long tunnelId) {
         @Override public String toString() { return "PoolSettings[redacted]"; }
     }
-    public record Enrollment(String ip, int port, String password, String panelOrigin, long usedBytes, long quotaBytes,
-                             String username) {
+    public record Enrollment(String ip, int port, String password, String panelOrigin, Long usedBytes, Long quotaBytes,
+                             String username, boolean updateInitialTraffic) {
         public Enrollment(String ip, int port, String password, String panelOrigin, long usedBytes, long quotaBytes) {
-            this(ip,port,password,panelOrigin,usedBytes,quotaBytes,null);
+            this(ip,port,password,panelOrigin,usedBytes,quotaBytes,null,false);
         }
         @Override public String toString() { return "PoolEnrollment[redacted]"; }
     }
@@ -379,10 +379,14 @@ public class ManagedTrafficPoolService {
         String ip=publicIp(input.ip);
         if (input.port<1 || input.port>65535) throw new IllegalArgumentException("SSH 端口须为 1–65535");
         validLogin(input.username,input.password);
-        if (input.usedBytes<0 || input.quotaBytes<0 || input.usedBytes>MAX_TRAFFIC_BYTES || input.quotaBytes>MAX_TRAFFIC_BYTES)
+        if (!validInitialTraffic(input.usedBytes) || !validInitialTraffic(input.quotaBytes))
             throw new IllegalArgumentException("流量须为有效的非负数");
         validateOrigin(input.panelOrigin);
         return ip;
+    }
+
+    private static boolean validInitialTraffic(Long bytes) {
+        return bytes == null || bytes >= 0 && bytes <= MAX_TRAFFIC_BYTES;
     }
 
     private void enroll(String poolId, Enrollment input, boolean legacy) {
@@ -395,6 +399,12 @@ public class ManagedTrafficPoolService {
                 Host host=existing.getFirst();
                 if (!poolOwnsHost(pool.id,host.id) || !"failed".equals(host.currentState(activeInstalls.contains(host.id))))
                     throw new IllegalArgumentException("该服务器已在流量池中");
+                if (input.updateInitialTraffic && (input.usedBytes != null || input.quotaBytes != null)) {
+                    var member = pools.members(pool.id).stream().filter(row -> row.nodeId == host.id).findFirst().orElseThrow();
+                    if (input.usedBytes != null) member.usedBytes = input.usedBytes;
+                    if (input.quotaBytes != null) member.quotaBytes = input.quotaBytes;
+                    pools.member(member);
+                }
                 jdbc.update("UPDATE traffic_pool_host SET ssh_port=?,install_status='installing',message=NULL,updated_at=? WHERE node_id=?",
                         input.port,System.currentTimeMillis(),host.id);
                 return host.id;
@@ -407,8 +417,8 @@ public class ManagedTrafficPoolService {
             var member=new TrafficPoolState.Member();
             member.nodeId=node.getId();
             member.enabled=false;
-            member.usedBytes=input.usedBytes;
-            member.quotaBytes=input.quotaBytes;
+            member.usedBytes=Objects.requireNonNullElse(input.usedBytes, 0L);
+            member.quotaBytes=Objects.requireNonNullElse(input.quotaBytes, 0L);
             member.cycle=TrafficPoolState.cycle(System.currentTimeMillis(),pool.resetDay);
             jdbc.update("INSERT INTO traffic_pool_member(node_id,pool_id,payload) VALUES(?,?,?)",
                     member.nodeId,pool.id,JSON.toJSONString(member));
@@ -515,7 +525,10 @@ public class ManagedTrafficPoolService {
             member.enabled=true;
             member.status="waiting_rules";
             pools.member(member);
-            pool.tunnelIds=new ArrayList<>(List.of(tunnel.getId()));
+            if (pool.tunnelIds.isEmpty()) {
+                pool.tunnelIds.add(tunnel.getId());
+                pool.revision++;
+            }
             pools.persist(pool);
             jdbc.update("UPDATE traffic_pool_host SET install_status='installed',message=NULL,updated_at=? WHERE node_id=?",
                     System.currentTimeMillis(),node.getId());

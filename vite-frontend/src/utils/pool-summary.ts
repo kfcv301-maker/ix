@@ -1,6 +1,6 @@
 /** Summaries use confirmed supplier data, never substitute interface estimates. */
 interface SummaryServer {
-  published: boolean | null;
+  published?: boolean | null;
   status: string;
   probe?: { reporting: boolean };
   providerQuota?: { remainingBytes: number; running?: boolean | null } | null;
@@ -9,7 +9,7 @@ interface SummaryServer {
 
 export function summarizePool(servers: SummaryServer[] | undefined, dnsStatus: string) {
   const rows = servers ?? [];
-  const dnsKnown = servers !== undefined && dnsStatus === 'synced' && rows.every(server => server.published !== null);
+  const dnsKnown = servers !== undefined && dnsStatus === 'synced' && rows.every(server => typeof server.published === 'boolean');
   const serving = rows.filter(server => server.published === true && server.status === 'healthy' && server.probe?.reporting === true);
   const freshQuota = (server: SummaryServer) => server.providerQuota && !server.providerQuotaStale ? server.providerQuota : null;
   const known = serving.flatMap(server => {

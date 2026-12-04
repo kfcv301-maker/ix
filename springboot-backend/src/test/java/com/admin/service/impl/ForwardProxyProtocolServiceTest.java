@@ -33,10 +33,10 @@ class ForwardProxyProtocolServiceTest {
 
     @Test void anOlderClientOmittingTheSettingPreservesTheStoredVersion() {
         Forward result = ReflectionTestUtils.invokeMethod(new ForwardServiceImpl(), "updateForwardEntity",
-                edit(), existing(), new Tunnel());
+                edit(), existing());
         assertEquals(2, result.getProxyProtocol());
         Forward legacy = existing(); legacy.setProxyProtocol(null);
-        result = ReflectionTestUtils.invokeMethod(new ForwardServiceImpl(), "updateForwardEntity", edit(), legacy, new Tunnel());
+        result = ReflectionTestUtils.invokeMethod(new ForwardServiceImpl(), "updateForwardEntity", edit(), legacy);
         assertEquals(0, result.getProxyProtocol());
     }
 
@@ -44,7 +44,7 @@ class ForwardProxyProtocolServiceTest {
     void anExplicitEditCanDisableOrSelectEitherVersion(int version) {
         ForwardUpdateDto update = edit(); update.setProxyProtocol(version);
         Forward result = ReflectionTestUtils.invokeMethod(new ForwardServiceImpl(), "updateForwardEntity", update,
-                existing(), new Tunnel());
+                existing());
         assertEquals(version, result.getProxyProtocol());
         assertEquals(7, result.getUserId());
     }

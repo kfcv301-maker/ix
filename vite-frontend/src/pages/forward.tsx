@@ -896,15 +896,16 @@ export default function ForwardPage() {
         setModalOpen(false);
         loadData();
       } else {
-        toast.error(res.transportError && !isEdit
-          ? '尚未确认创建结果，请先查看规则列表，勿重复添加'
+        toast.error(res.transportError
+          ? (isEdit ? '尚未确认修改结果，正在刷新列表，请核对后再试' : '尚未确认创建结果，请先查看规则列表，勿重复添加')
           : res.msg || '操作失败');
-        if (res.transportError) await loadData(false);
+        if (isEdit || res.transportError) await loadData(false);
       }
     } catch (error) {
       console.error('提交失败:', error);
-      toast.error(isEdit ? '操作失败' : '尚未确认创建结果，请先查看规则列表；重试会复用本次请求');
-      if (!isEdit) await loadData(false);
+      toast.error(isEdit ? '尚未确认修改结果，正在刷新列表，请核对后再试'
+        : '尚未确认创建结果，请先查看规则列表；重试会复用本次请求');
+      await loadData(false);
     } finally {
       submitBusyRef.current = false;
       setSubmitLoading(false);
@@ -1234,6 +1235,7 @@ export default function ForwardPage() {
       }
 
       const results: Array<{ line: string; success: boolean; message: string; forwardName?: string }> = [];
+      let unconfirmed = 0;
       const normalizeRemoteAddress = (value: string) => value.replace(/\s+/g, '').toLowerCase();
       const duplicateKeys = new Set(
         forwards
@@ -1294,13 +1296,16 @@ export default function ForwardPage() {
           };
           const response = await createForward({ ...payload, requestId: importRequests.current.get(payload) });
           if (response.code === 0) {
+            importRequests.current.acknowledge(payload);
             duplicateKeys.add(duplicateKey);
             results.push({ line, success: true, message: response.data?.forwardId ? response.msg : '创建成功', forwardName: name });
           } else {
+            if (response.transportError) unconfirmed += 1;
             results.push({ line, success: false, message: response.transportError
               ? '尚未确认创建结果；可重试导入，本次请求不会重复创建' : response.msg || '创建失败' });
           }
         } catch {
+          unconfirmed += 1;
           results.push({ line, success: false, message: '网络异常，结果待确认；可重试导入，本次请求不会重复创建' });
         }
       }
@@ -1308,12 +1313,14 @@ export default function ForwardPage() {
       setImportResults(results);
       const successful = results.filter(result => result.success).length;
       const failed = results.length - successful;
-      if (successful > 0) {
+      if (unconfirmed > 0) {
+        toast.error(`已确认创建 ${successful} 条，${unconfirmed} 条结果待核对。正在刷新规则列表。`);
+      } else if (successful > 0) {
         toast.success(`导入完成：成功 ${successful} 条${failed ? `，失败或跳过 ${failed} 条` : ''}`);
-        await loadData(false);
       } else {
         toast.error(`导入未创建任何转发（${failed} 条失败或跳过）`);
       }
+      if (successful > 0 || unconfirmed > 0) await loadData(false);
     } catch (error) {
       console.error('导入失败:', error);
       const message = error instanceof Error ? error.message : '导入过程中发生错误';

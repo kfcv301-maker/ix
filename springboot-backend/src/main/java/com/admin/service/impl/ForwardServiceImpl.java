@@ -306,8 +306,18 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             userTunnel = getUserTunnel(existForward.getUserId(), tunnel.getId().intValue());
         }
 
-        // 6. 更新Forward对象
-        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        // 6. 校验入口端口，再构造更新记录
+        Integer requestedPort = forwardUpdateDto.getInPort();
+        boolean portChanged = requestedPort != null && !Objects.equals(requestedPort, existForward.getInPort());
+        PortAllocation ports = tunnelChanged || portChanged
+                ? allocatePorts(tunnel, requestedPort, existForward.getId())
+                : PortAllocation.success(existForward.getInPort(), existForward.getOutPort());
+        if (ports.isHasError()) {
+            return R.err(ports.getErrorMessage());
+        }
+        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward);
+        updatedForward.setInPort(ports.getInPort());
+        updatedForward.setOutPort(ports.getOutPort());
         updatedForward.setVpsHostId(nextVpsHostId);
         boolean portLayoutChanged = tunnelChanged
                 || !Objects.equals(updatedForward.getInPort(), existForward.getInPort())
@@ -1009,7 +1019,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     /**
      * 更新Forward实体对象
      */
-    private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel) {
+    private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward) {
         Forward forward = new Forward();
         BeanUtils.copyProperties(forwardUpdateDto, forward);
         forward.setProxyProtocol(GostUtil.normalizeProxyProtocol(forwardUpdateDto.getProxyProtocol() == null
@@ -1020,31 +1030,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // silently transfer ownership simply because userId came from a form.
         forward.setUserId(existForward.getUserId());
         forward.setUserName(existForward.getUserName());
-
-        // 处理端口分配逻辑
-        boolean tunnelChanged = !existForward.getTunnelId().equals(forwardUpdateDto.getTunnelId());
-        boolean inPortChanged = forwardUpdateDto.getInPort() != null &&
-                !Objects.equals(forwardUpdateDto.getInPort(), existForward.getInPort());
-
-        if (tunnelChanged || inPortChanged) {
-            // 隧道变化或入口端口变化时需要重新分配
-            Integer specifiedInPort = forwardUpdateDto.getInPort();
-            // 如果没有指定新端口但隧道未变化，保持原端口
-            if (specifiedInPort == null && !tunnelChanged) {
-                specifiedInPort = existForward.getInPort();
-            }
-
-            PortAllocation portAllocation = allocatePorts(tunnel, specifiedInPort, forwardUpdateDto.getId());
-            if (portAllocation.isHasError()) {
-                throw new RuntimeException(portAllocation.getErrorMessage());
-            }
-            forward.setInPort(portAllocation.getInPort());
-            forward.setOutPort(portAllocation.getOutPort());
-        } else {
-            // 隧道和端口都未变化，保持原端口
-            forward.setInPort(existForward.getInPort());
-            forward.setOutPort(existForward.getOutPort());
-        }
 
         forward.setUpdatedTime(System.currentTimeMillis());
         return forward;

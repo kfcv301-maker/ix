@@ -164,7 +164,10 @@ class ManagedTrafficPoolServiceTest {
         assertTrue(TrafficPoolDns.desired(pools.members(pool.id())).isEmpty());
         verifyNoInteractions(ssh);
 
-        var updated = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), setup.revision(),
+        assertEquals(setup.revision()+1,attached.pool().revision());
+        assertThrows(IllegalStateException.class, () -> enrollment.save(1L,
+                new TrafficPoolEnrollmentService.Settings(pool.id(), setup.revision(), ORIGIN, replacement, false)));
+        var updated = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), attached.pool().revision(),
                 "https://alternate.example.com", "echo new fixture", false));
         assertEquals(setup.command(), updated.command());
         var rotated = enrollment.save(1L, new TrafficPoolEnrollmentService.Settings(pool.id(), updated.revision(), ORIGIN, null, true));
@@ -243,14 +246,20 @@ class ManagedTrafficPoolServiceTest {
     }
 
     @Test void failedInstallCanRetryWithoutAllocatingAnotherNode() throws Exception {
-        doReturn(42,0).when(ssh).runPoolAgentScript(any(),anyString(),anyString(),eq(480));
+        doReturn(42,42,0).when(ssh).runPoolAgentScript(any(),anyString(),anyString(),eq(480));
         managed.enroll(1L,enrollment("8.8.4.4"));
         awaitState(11L,"failed");
         assertNull(managed.get(1L).tunnelId());
-        managed.enroll(1L,enrollment("8.8.4.4"));
+        managed.enroll(1L,new ManagedTrafficPoolService.Enrollment("8.8.4.4",22,"fixture-password",ORIGIN,0,0));
+        awaitState(11L,"failed");
+        assertEquals(2_500_000_000L,managed.get(1L).servers().getFirst().usedBytes());
+        managed.enroll(1L,new ManagedTrafficPoolService.Enrollment("8.8.4.4",22,"fixture-password",ORIGIN,0L,null,"root",true));
         awaitState(11L,"installed");
         assertEquals(1,registered.size());
-        assertEquals(1,managed.get(1L).servers().size());
+        var servers = managed.get(1L).servers();
+        assertEquals(1,servers.size());
+        assertEquals(0L,servers.getFirst().usedBytes());
+        assertEquals(200_000_000_000L,servers.getFirst().quotaBytes());
     }
 
     @Test void cloudQuotaUsesTheProviderMeterAndAccountsForExtraTraffic() {
@@ -285,6 +294,7 @@ class ManagedTrafficPoolServiceTest {
         var current=managed.detail(1L,first.id());
         assertEquals(List.of(11L,12L,13L),current.servers().stream().map(ManagedTrafficPoolService.Server::id).toList());
         assertEquals(21L,current.pool().tunnelId());
+        assertEquals(first.revision()+1,current.pool().revision());
         assertEquals(1,createdTunnels.size());
         assertFalse(managed.enrollBatch(1L,new ManagedTrafficPoolService.Batch(second.id(),
                 List.of(enrollment("8.8.4.4")))).getFirst().accepted());

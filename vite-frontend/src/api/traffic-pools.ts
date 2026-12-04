@@ -116,8 +116,9 @@ export interface PoolServerInput {
   username: string;
   password: string;
   panelOrigin: string;
-  usedBytes: number;
-  quotaBytes: number;
+  usedBytes?: number;
+  quotaBytes?: number;
+  updateInitialTraffic?: boolean;
 }
 
 export interface PoolEnrollment {

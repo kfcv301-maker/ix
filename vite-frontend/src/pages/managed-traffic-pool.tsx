@@ -61,7 +61,7 @@ function matchingDetail(pool: ConfiguredPool, read?: PoolRead) {
 function serverDns(server: ConfiguredServer) {
   if (server.published) return { label: '已加入解析', tone: 'published' };
   if (server.previousAddressPublished) return { label: '旧地址仍在解析', tone: 'old-address' };
-  return { label: server.published === null ? '解析待核实' : '未加入解析', tone: '' };
+  return { label: server.published === false ? '未加入解析' : '解析待核实', tone: '' };
 }
 
 const gb = (bytes: number) => number.format(bytes / GB) + ' GB';
@@ -243,10 +243,16 @@ export default function ManagedTrafficPoolPage() {
   }, [admin, selected, reloadDetail]);
 
   const listed = pools?.find(item => item.id === selected);
-  const current = listed ? matchingDetail(listed, details[selected]) : undefined;
-  const pool = current?.pool ?? listed;
+  const current = listed ? details[selected]?.data : undefined;
+  const pool = listed ? matchingDetail(listed, details[selected])?.pool ?? listed : undefined;
+  const detailOutdated = Boolean(current && pool && current.pool.revision < pool.revision);
   const listedSettings = pools?.find(item => item.id === settings?.id);
   const settingsPool = listedSettings ? matchingDetail(listedSettings, details[listedSettings.id])?.pool ?? listedSettings : undefined;
+  const settingsOutdated = Boolean(settings && settingsPool && settingsPool.revision > settings.revision);
+  const listedInstall = pools?.find(item => item.id === installPool?.id);
+  const installRevision = installPool ? Math.max(installPool.revision, listedInstall?.revision ?? 0,
+    details[installPool.id]?.data?.pool.revision ?? 0) : 0;
+  const enrollmentOutdated = Boolean(enrollment && installRevision > enrollment.revision);
   const assigned = new Set(pools?.map(item => item.tunnelId));
   const candidateDomain = settings?.domain.trim().toLowerCase().replace(/\.$/, '');
   const candidates = tunnels.filter(tunnel => tunnel.type === 1 && tunnel.status === 1 && tunnel.ownerUserId == null
@@ -281,14 +287,17 @@ export default function ManagedTrafficPoolPage() {
     }
   };
   const saveInstallation = async (rotateKey = false) => {
-    if (!installPool || !enrollment || busy) return;
+    if (!installPool || !enrollment || busy || enrollmentOutdated) return;
     if (rotateKey && !window.confirm('重置密钥后，已经复制的池安装命令会失效。确定重置？')) return;
     setBusy(true);
     setFormError('');
     try {
       const reply = await savePoolEnrollment({ id: installPool.id, revision: enrollment.revision,
         panelOrigin: window.location.origin, replacementScript: enrollment.replacementScript, rotateKey });
-      if (reply.code !== 0) throw new Error(reply.msg || '无法保存接入设置');
+      if (reply.code !== 0) {
+        void reloadPools();
+        throw new Error(reply.msg || '无法保存接入设置');
+      }
       setEnrollment(reply.data);
       toast.success(rotateKey ? '安装密钥已重置' : '接入设置已保存');
       void reloadPools();
@@ -321,13 +330,16 @@ export default function ManagedTrafficPoolPage() {
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!settings || busy) return;
+    if (!settings || busy || settingsOutdated) return;
     setBusy(true);
     setFormError('');
     try {
       const reply = await configurePool({ ...settings, name: settings.name.trim(), domain: settings.domain.trim(),
         zoneId: settings.zoneId.trim(), token: settings.token.trim() });
-      if (reply.code !== 0) throw new Error(reply.msg || '保存流量池失败');
+      if (reply.code !== 0) {
+        if (settings.id) void reloadPools();
+        throw new Error(reply.msg || '保存流量池失败');
+      }
       const saved = reply.data;
       setPools(items => items?.some(item => item.id === saved.id)
         ? items.map(item => item.id === saved.id ? saved : item) : [...(items ?? []), saved]);
@@ -362,8 +374,14 @@ export default function ManagedTrafficPoolPage() {
       const reply = await enrollPoolServers(servers.pool.id, servers.rows.map(row => ({
         ip: row.ip.trim(), port: Number(row.port), username: row.username.trim(),
         password: row.password, panelOrigin: window.location.origin,
-        usedBytes: Math.round(Number(row.used) * GB), quotaBytes: Math.round(Number(row.quota) * GB),
+        usedBytes: row.used === '' ? undefined : Math.round(Number(row.used) * GB),
+        quotaBytes: row.quota === '' ? undefined : Math.round(Number(row.quota) * GB),
+        updateInitialTraffic: servers.mode === 'add' && (row.used !== '' || row.quota !== ''),
       })));
+      if (reply.transportError) {
+        void reloadDetail(servers.pool.id, true);
+        throw new Error('提交结果未确认，部分服务器可能已开始安装。请先核对列表后再重试。');
+      }
       if (reply.code !== 0) throw new Error(reply.msg || '提交安装失败');
       const results = new Map(reply.data.map(item => [item.index, item]));
       const pending = servers.rows.flatMap((row, index) => {
@@ -408,7 +426,9 @@ export default function ManagedTrafficPoolPage() {
       </div>
       <Button color="primary" onPress={() => openSettings()} startContent={<ConsoleIcon name="plus"/>}>添加流量池</Button>
     </header>
-    {error && <p className="pool-alert" role="alert">{error}</p>}
+    {error && <div className="pool-alert" role="status">{error}
+      <Button size="sm" variant="light" onPress={() => void reloadPools()}>重试读取流量池</Button>
+    </div>}
     {!pools && !error && <p className="pool-muted">正在加载流量池…</p>}
     {pools?.length === 0 && <section className="pool-card pool-empty">
       <h2>还没有流量池</h2>
@@ -475,10 +495,11 @@ export default function ManagedTrafficPoolPage() {
             </Button>
           </div>
         </div>
-        {currentError && <div className="pool-alert" role="status">{currentError}{current && ' · 下方是上次读取的结果'}
-          <Button size="sm" variant="light" onPress={() => void reloadDetail(pool.id)}>重试读取</Button>
+        {(currentError || detailOutdated) && <div className="pool-alert" role="status">
+          {currentError || '设置已更新，正在读取服务器状态'}{current && ' · 下方是上次读取的结果'}
+          {currentError && <Button size="sm" variant="light" onPress={() => void reloadDetail(pool.id)}>重试读取</Button>}
         </div>}
-        {current && !currentError && <div className="pool-quota-summary" aria-label="流量池余量">
+        {current && !currentError && !detailOutdated && <div className="pool-quota-summary" aria-label="流量池余量">
           <div>可用入口云商余量 <strong>{currentSummary.availableBytes != null ? gb(currentSummary.availableBytes) : '待核实'}</strong>
             <span className="pool-muted"> · {currentSummary.published !== null
               ? eligibleQuota.filter(quota => !quota.exhausted).length + ' 台有已核实余量'
@@ -488,7 +509,7 @@ export default function ManagedTrafficPoolPage() {
           {previousAddressCount > 0 && <div className="pool-muted">{previousAddressCount} 台机器仍有旧地址在解析</div>}
         </div>}
         {!current && !currentError && <p className="pool-muted">正在加载服务器…</p>}
-        {current && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
+        {current && !detailOutdated && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
           <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
         <div className="pool-machine-grid">{rows.map(server => {
@@ -535,55 +556,68 @@ export default function ManagedTrafficPoolPage() {
         {settings && <form onSubmit={save} className="flex min-h-0 flex-col">
           <ModalHeader>{settings.id ? '流量池设置' : '添加流量池'}</ModalHeader>
           <ModalBody>
-            <label className="pool-field">流量池名称<input required maxLength={100} value={settings.name}
-              onChange={e => setSettings({ ...settings, name: e.target.value })}/></label>
-            <label className="pool-field">入口域名<input required maxLength={253} value={settings.domain} placeholder="pool.example.com"
-              onChange={e => setSettings({ ...settings, domain: e.target.value, tunnelId: settingsPool?.tunnelId ?? null })}/></label>
-            <label className="pool-field">隧道<select value={settings.tunnelId ?? ''} disabled={Boolean(settingsPool?.tunnelId)}
-              onChange={e => setSettings({ ...settings, tunnelId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">自动创建专用隧道</option>
-              {settingsPool?.tunnelId && <option value={settingsPool.tunnelId}>
-                {tunnels.find(tunnel => tunnel.id === settingsPool.tunnelId)?.name ?? ('隧道 #' + settingsPool.tunnelId)}</option>}
-              {candidates.map(tunnel => <option key={tunnel.id} value={tunnel.id}>{tunnel.name}</option>)}
-            </select>{!settingsPool?.tunnelId && <small>也可选择入口域名相同、尚未绑定流量池的直连隧道。</small>}</label>
-            <label className="pool-field">Cloudflare API Token<input required={!settingsPool?.hasToken} type="password" autoComplete="new-password"
-              value={settings.token} maxLength={256} placeholder={settingsPool?.hasToken ? '留空保留当前令牌' : ''}
-              onChange={e => setSettings({ ...settings, token: e.target.value })}/><small>需有读取 Zone 和编辑 DNS 的权限。</small></label>
-            <label className="pool-field">Zone ID（选填）<input value={settings.zoneId} maxLength={32}
-              placeholder={settingsPool?.zoneId || '留空自动识别'}
-              onChange={e => setSettings({ ...settings, zoneId: e.target.value })}/></label>
+            <fieldset className="contents" disabled={busy}>
+              <label className="pool-field">流量池名称<input required maxLength={100} value={settings.name}
+                onChange={e => setSettings({ ...settings, name: e.target.value })}/></label>
+              <label className="pool-field">入口域名<input required maxLength={253} value={settings.domain} placeholder="pool.example.com"
+                onChange={e => setSettings({ ...settings, domain: e.target.value, tunnelId: settingsPool?.tunnelId ?? null })}/></label>
+              <label className="pool-field">隧道<select value={settings.tunnelId ?? ''} disabled={Boolean(settingsPool?.tunnelId)}
+                onChange={e => setSettings({ ...settings, tunnelId: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">自动创建专用隧道</option>
+                {settingsPool?.tunnelId && <option value={settingsPool.tunnelId}>
+                  {tunnels.find(tunnel => tunnel.id === settingsPool.tunnelId)?.name ?? ('隧道 #' + settingsPool.tunnelId)}</option>}
+                {candidates.map(tunnel => <option key={tunnel.id} value={tunnel.id}>{tunnel.name}</option>)}
+              </select>{!settingsPool?.tunnelId && <small>也可选择入口域名相同、尚未绑定流量池的直连隧道。</small>}</label>
+              <label className="pool-field">Cloudflare API Token<input required={!settingsPool?.hasToken} type="password" autoComplete="new-password"
+                value={settings.token} maxLength={256} placeholder={settingsPool?.hasToken ? '留空保留当前令牌' : ''}
+                onChange={e => setSettings({ ...settings, token: e.target.value })}/><small>需有读取 Zone 和编辑 DNS 的权限。</small></label>
+              <label className="pool-field">Zone ID（选填）<input value={settings.zoneId} maxLength={32}
+                placeholder={settingsPool?.zoneId || '留空自动识别'}
+                onChange={e => setSettings({ ...settings, zoneId: e.target.value })}/></label>
+            </fieldset>
             {formError && <p className="pool-alert" role="alert">{formError}</p>}
+            {settingsOutdated && settingsPool && <div className="pool-alert" role="status">
+              流量池设置已有更新。读取最新设置后，请重新确认需要修改的内容。
+              <Button type="button" size="sm" variant="light" isDisabled={busy} onPress={() => openSettings(settingsPool)}>读取最新设置</Button>
+            </div>}
           </ModalBody>
           <ModalFooter><Button variant="light" isDisabled={busy} onPress={close}>取消</Button>
-            <Button color="primary" type="submit" isLoading={busy}>{settings.id ? '保存设置' : '创建并获取安装命令'}</Button></ModalFooter>
+            <Button color="primary" type="submit" isLoading={busy} isDisabled={settingsOutdated}>
+              {settings.id ? '保存设置' : '创建并获取安装命令'}
+            </Button></ModalFooter>
         </form>}
         {installPool && <>
           <ModalHeader>流量池安装<span className="pool-dialog-context">{installPool.name}</span></ModalHeader>
           <ModalBody>
             {enrollment ? <>
-              {enrollment.command && <label className="pool-field">本池安装命令
+              {enrollment.command && !enrollmentOutdated && <label className="pool-field">本池安装命令
                 <textarea rows={3} className="w-full rounded-lg border border-divider bg-content1 p-2 font-mono text-xs"
                   readOnly spellCheck={false} value={enrollment.command} onFocus={event => event.currentTarget.select()}/>
                 <small>把这条命令填入换机后的初始化脚本，或在各台新服务器上以 root 执行。</small>
               </label>}
-              {enrollment.command && <div className="pool-row-actions">
-                <Button size="sm" color="primary" onPress={() => void copyInstallation(enrollment.command)}>复制安装命令</Button>
+              {enrollment.command && !enrollmentOutdated && <div className="pool-row-actions">
+                <Button size="sm" color="primary" isDisabled={busy} onPress={() => void copyInstallation(enrollment.command)}>复制安装命令</Button>
                 <Button size="sm" variant="light" isDisabled={busy} onPress={() => void saveInstallation(true)}>重置密钥</Button>
               </div>}
               <label className="pool-field">换机脚本（选填）
-                <textarea rows={4} maxLength={16384} disabled={busy} spellCheck={false}
+                <textarea rows={4} maxLength={16384} disabled={busy || enrollmentOutdated} spellCheck={false}
                   value={enrollment.replacementScript} onChange={e => setEnrollment({ ...enrollment, replacementScript: e.target.value })}
                   className="w-full rounded-lg border border-divider bg-content1 p-2 font-mono text-xs"/>
                 <small>保存后可复制到云商的换机任务。</small>
               </label>
-              {enrollment.replacementScript && <div className="pool-row-actions">
-                <Button size="sm" variant="light" onPress={() => void copyInstallation(enrollment.replacementScript)}>复制换机脚本</Button>
+              {enrollment.replacementScript && !enrollmentOutdated && <div className="pool-row-actions">
+                <Button size="sm" variant="light" isDisabled={busy} onPress={() => void copyInstallation(enrollment.replacementScript)}>复制换机脚本</Button>
               </div>}
             </> : !formError && <p role="status" className="pool-muted">正在读取接入设置…</p>}
             {formError && <p className="pool-alert" role="alert">{formError}</p>}
+            {(enrollmentOutdated || (!enrollment && formError)) && <div className="pool-alert" role="status">
+              {enrollmentOutdated && '接入设置已有更新，请读取最新设置后再复制或保存。'}
+              <Button size="sm" variant="light" isDisabled={busy}
+                onPress={() => void openInstall(listedInstall ?? installPool)}>重新读取接入设置</Button>
+            </div>}
           </ModalBody>
           <ModalFooter><Button variant="light" isDisabled={busy} onPress={close}>关闭</Button>
-            {enrollment && <Button color="primary" isLoading={busy} onPress={() => void saveInstallation()}>
+            {enrollment && <Button color="primary" isLoading={busy} isDisabled={enrollmentOutdated} onPress={() => void saveInstallation()}>
               {enrollment.command ? '保存接入设置' : '保存并生成命令'}
             </Button>}</ModalFooter>
         </>}
@@ -591,7 +625,7 @@ export default function ManagedTrafficPoolPage() {
           <ModalHeader>{servers.mode === 'address' ? '更换服务器 IP' : servers.mode === 'retry' ? '重试安装' : '添加服务器'}<span className="pool-dialog-context">{servers.pool.name}</span></ModalHeader>
           <ModalBody>
             {servers.mode === 'address' && <p className="pool-muted">当前 IP {servers.target?.ip}。面板会核对服务器身份，再更新绑定。</p>}
-            {servers.rows.map((row, index) => <fieldset className="pool-batch-server" key={row.key}>
+            {servers.rows.map((row, index) => <fieldset className="pool-batch-server" key={row.key} disabled={busy}>
               <legend>服务器 {index + 1}</legend>
               <div className="pool-batch-fields">
                 <label className="pool-field">公网 IP<input required maxLength={45} value={row.ip} readOnly={servers.mode === 'retry'}
