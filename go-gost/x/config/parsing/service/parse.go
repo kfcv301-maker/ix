@@ -43,6 +43,19 @@ import (
 	"github.com/vishvananda/netns"
 )
 
+// ParseSavedService recreates a saved service while honoring its pause state.
+// Resume uses ParseService explicitly to start a fresh listener.
+func ParseSavedService(cfg *config.ServiceConfig) (service.Service, error) {
+	if cfg.Metadata["paused"] != true {
+		return ParseService(cfg)
+	}
+	network := "tcp"
+	if cfg.Listener != nil && strings.TrimSpace(cfg.Listener.Type) != "" {
+		network = cfg.Listener.Type
+	}
+	return xservice.NewPausedService(network, cfg.Addr), nil
+}
+
 func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	userPolicy, err := xservice.ParseUserProtocolPolicy(cfg.Metadata)
 	if err != nil {

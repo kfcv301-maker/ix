@@ -5,15 +5,18 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	corelogger "github.com/go-gost/core/logger"
 	"github.com/go-gost/x/config"
+	"github.com/go-gost/x/config/loader"
 	parser "github.com/go-gost/x/config/parsing/service"
 	_ "github.com/go-gost/x/handler/forward/local"
 	_ "github.com/go-gost/x/listener/tcp"
 	_ "github.com/go-gost/x/listener/udp"
 	xlogger "github.com/go-gost/x/logger"
 	"github.com/go-gost/x/registry"
+	xservice "github.com/go-gost/x/service"
 )
 
 func init() { corelogger.SetDefault(xlogger.NewLogger(xlogger.OutputOption(io.Discard))) }
@@ -277,4 +280,64 @@ func TestPausedUpdateAndFailedReplacementRemainPaused(t *testing.T) {
 	if err := resumeServices(resumeServicesRequest{Services: []string{cfg.Name}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLoadedPausedRuleSupportsEditResumeAndDelete(t *testing.T) {
+	isolatedServiceConfig(t)
+	previousLogger := corelogger.Default()
+	t.Cleanup(func() { corelogger.SetDefault(previousLogger) })
+	blocker, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	const name = "86_3_8_tcp"
+	oldAddr := blocker.Addr().String()
+	paused := serviceTestConfig(name, oldAddr, "tcp")
+	paused.Metadata = map[string]any{"paused": true}
+	saved := &config.Config{Services: []*config.ServiceConfig{&paused}}
+	config.Set(saved)
+	if err := loader.Load(saved); err != nil {
+		t.Fatalf("could not load a paused rule with a busy port: %v", err)
+	}
+	policy := xservice.UserProtocolPolicy{TLS: xservice.TLSOnly, Revision: 2}
+	if err := (&WebSocketReporter{}).handleSetUserProtocolPolicy(userProtocolPolicyRequest{
+		Services: []string{name}, Policy: policy,
+	}); err != nil {
+		t.Fatalf("could not change the loaded paused rule's policy: %v", err)
+	}
+	if err := resumeServices(resumeServicesRequest{Services: []string{name}}); err == nil {
+		t.Fatal("resuming accepted an occupied port")
+	}
+	if err := updateServices(updateServicesRequest{Data: []config.ServiceConfig{serviceTestConfig(name, oldAddr, "tcp")}}); err == nil {
+		t.Fatal("updating accepted an occupied port")
+	}
+	if !registry.ServiceRegistry().IsRegistered(name) || config.Global().Services[0].Metadata["paused"] != true {
+		t.Fatal("a failed replacement removed the loaded paused rule")
+	}
+
+	newAddr := unusedTCPAddress(t)
+	if err := updateServices(updateServicesRequest{Data: []config.ServiceConfig{serviceTestConfig(name, newAddr, "tcp")}}); err != nil {
+		t.Fatalf("could not edit the loaded paused rule: %v", err)
+	}
+	assertTCPPortFree(t, newAddr)
+	if err := resumeServices(resumeServicesRequest{Services: []string{name}}); err != nil {
+		t.Fatalf("could not resume the loaded paused rule: %v", err)
+	}
+	storedPolicy, err := config.ParseUserProtocolPolicy(config.Global().Services[0].Metadata)
+	if err != nil || storedPolicy == nil || *storedPolicy != policy || config.Global().Services[0].Metadata["paused"] == true {
+		t.Fatalf("resume lost the saved policy or did not clear pause: %v, %v", storedPolicy, err)
+	}
+	conn, err := net.DialTimeout("tcp4", newAddr, time.Second)
+	if err != nil {
+		t.Fatalf("the resumed rule did not listen: %v", err)
+	}
+	conn.Close()
+	if err := deleteServices(deleteServicesRequest{Services: []string{name}}); err != nil {
+		t.Fatal(err)
+	}
+	if registry.ServiceRegistry().IsRegistered(name) || len(config.Global().Services) != 0 {
+		t.Fatal("deletion retained the loaded rule")
+	}
+	assertTCPPortFree(t, newAddr)
 }

@@ -163,12 +163,9 @@ func updateServices(req updateServicesRequest) (resultErr error) {
 		// Updating an existing port requires releasing the old listener. Restore
 		// its original configuration when the replacement cannot be installed.
 		for _, cfg := range previous {
-			svc, err := parser.ParseService(cfg)
+			svc, err := parser.ParseSavedService(cfg)
 			if err == nil {
 				paused := cfg.Metadata != nil && cfg.Metadata["paused"] == true
-				if paused {
-					svc.Close()
-				}
 				err = registry.ServiceRegistry().Register(cfg.Name, svc)
 				if err != nil {
 					svc.Close()

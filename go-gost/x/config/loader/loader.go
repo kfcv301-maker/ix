@@ -217,7 +217,7 @@ func register(cfg *config.Config) error {
 		registry.ServiceRegistry().Unregister(name)
 	}
 	for _, svcCfg := range cfg.Services {
-		svc, err := service_parser.ParseService(svcCfg)
+		svc, err := service_parser.ParseSavedService(svcCfg)
 		if err != nil {
 			return err
 		}
