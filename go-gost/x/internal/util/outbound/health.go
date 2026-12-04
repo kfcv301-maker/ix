@@ -188,19 +188,21 @@ func (r *Routes) StartHealth(ctx context.Context) {
 	ctx, r.probeCancel = context.WithCancel(ctx)
 	done := make(chan struct{})
 	r.probeDone = done
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(probeInterval)
-		defer ticker.Stop()
-		r.probeCycle(ctx)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				r.probeCycle(ctx)
-			}
+	var probes sync.WaitGroup
+	seen := make(map[*targetHealth]struct{})
+	for _, entry := range r.rows {
+		if entry.health == nil {
+			continue
 		}
+		if _, exists := seen[entry.health]; exists {
+			continue
+		}
+		seen[entry.health] = struct{}{}
+		probes.Go(func() { r.probeTarget(ctx, entry) })
+	}
+	go func() {
+		probes.Wait()
+		close(done)
 	}()
 }
 
@@ -218,34 +220,20 @@ func (r *Routes) StopHealth() {
 	}
 }
 
-func (r *Routes) probeCycle(ctx context.Context) {
-	jobs := make(chan *route)
-	var wg sync.WaitGroup
-	for range min(4, len(r.tcp.Nodes())) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for entry := range jobs {
-				r.probeOne(ctx, entry)
-			}
-		}()
-	}
-	seen := make(map[*targetHealth]bool)
-	for _, entry := range r.rows {
-		if entry.protocol != "tcp" || entry.health == nil || seen[entry.health] {
-			continue
-		}
-		seen[entry.health] = true
+// Each target keeps its own schedule so slow peers do not delay its next check.
+// The shared slots still bound the number of connections in progress.
+func (r *Routes) probeTarget(ctx context.Context, entry *route) {
+	ticker := time.NewTicker(probeInterval)
+	defer ticker.Stop()
+	r.probeOne(ctx, entry)
+	for {
 		select {
-		case jobs <- entry:
 		case <-ctx.Done():
-			close(jobs)
-			wg.Wait()
 			return
+		case <-ticker.C:
+			r.probeOne(ctx, entry)
 		}
 	}
-	close(jobs)
-	wg.Wait()
 }
 
 func (r *Routes) probeOne(parent context.Context, entry *route) {

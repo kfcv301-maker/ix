@@ -157,13 +157,13 @@ func TestTCPProbesWithdrawAndRecoverWithoutBusinessTraffic(t *testing.T) {
 		}
 	}()
 	r := healthRoutes(t, "fifo", address, "127.0.0.1:0")
-	r.probeCycle(context.Background())
+	r.probeOne(context.Background(), r.rows[0])
 	if !r.rows[0].health.snapshot(time.Now()).Eligible {
 		t.Fatal("real TCP listener was not detected")
 	}
 	listener.Close()
 	for range failureThreshold {
-		r.probeCycle(context.Background())
+		r.probeOne(context.Background(), r.rows[0])
 	}
 	if r.rows[0].health.snapshot(time.Now()).Eligible {
 		t.Fatal("closed listener was not withdrawn by background probes")
@@ -173,16 +173,47 @@ func TestTCPProbesWithdrawAndRecoverWithoutBusinessTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reopened.Close() })
-	r.probeCycle(context.Background())
+	r.probeOne(context.Background(), r.rows[0])
 	if r.rows[0].health.snapshot(time.Now()).Eligible {
 		t.Fatal("listener recovered before two successful probes")
 	}
-	r.probeCycle(context.Background())
+	r.probeOne(context.Background(), r.rows[0])
 	if !r.rows[0].health.snapshot(time.Now()).Eligible {
 		t.Fatal("reopened listener was not recovered without business traffic")
 	}
 	if r.rows[0].lastDial.Load() != 0 || r.rows[0].upload.Load() != 0 || r.rows[0].download.Load() != 0 {
 		t.Fatal("TCP probes contaminated actual forwarding statistics")
+	}
+}
+
+func TestHealthyTargetDoesNotWaitForUnresponsivePeers(t *testing.T) {
+	r := healthRoutes(t, "fifo", "127.0.0.1:10001", "127.0.0.1:10002", "127.0.0.1:10003",
+		"127.0.0.1:10004", "127.0.0.1:10005")
+	healthy := r.rows[4]
+	r.probeDial = func(ctx context.Context, node *chain.Node) (net.Conn, error) {
+		if node == healthy.node {
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	r.StartHealth(context.Background())
+
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		if chosen := r.Select(context.Background()); chosen == healthy.node {
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatal("reachable target was held back by unresponsive peers")
+		}
 	}
 }
 

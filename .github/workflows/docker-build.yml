@@ -85,7 +85,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache-dependency-path: |
             go-gost/go.sum
             go-gost/x/go.sum
@@ -174,7 +174,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache-dependency-path: |
             go-gost/go.sum
             go-gost/x/go.sum
@@ -245,7 +245,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache-dependency-path: go-gost/x/go.sum
       - name: Compare original and proposed UDP listeners
         env:
