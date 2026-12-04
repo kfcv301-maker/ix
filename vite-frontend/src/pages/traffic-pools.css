@@ -110,7 +110,12 @@
 .pool-tile-title h2{font-size:17px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
 .pool-tile-title code{display:block;overflow-wrap:anywhere;color:hsl(var(--heroui-default-500));font-size:12px;margin-top:4px}
 .pool-tile-icon{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:14px;background:var(--pool-selected);color:var(--pool-accent)}
-.pool-tile-top>.pool-pill{font-size:11px;padding:4px 8px;flex:none}
+.pool-dns-tag{display:inline-flex;align-items:center;max-width:100%;width:fit-content;padding:3px 8px;border:1px solid hsl(var(--heroui-default-300));border-radius:7px;color:hsl(var(--heroui-default-600));font-size:11px;line-height:1.45}
+.pool-dns-tag.published{color:var(--pool-accent);border-color:var(--pool-outline);background:var(--pool-selected)}
+.pool-dns-tag.old-address{color:hsl(var(--heroui-warning-700));border-color:hsl(var(--heroui-warning-300))}
+.pool-dns-tag.failed,.pool-health-warning{color:hsl(var(--heroui-danger-600))}
+.pool-dns-tag.failed{border-color:hsl(var(--heroui-danger-300))}
+.pool-tile-top>.pool-dns-tag{flex:none}
 .pool-tile-metrics{display:grid;grid-template-columns:1fr 1.4fr;gap:16px;margin:26px 0 20px}
 .pool-tile-metrics dt{font-size:12px;color:hsl(var(--heroui-default-500));margin-bottom:6px}
 .pool-tile-metrics dd{font-size:28px;line-height:1.2;font-weight:650;letter-spacing:-.8px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -118,7 +123,8 @@
 .pool-machine-rail{display:flex;gap:4px;min-height:18px;flex-wrap:wrap;align-items:center}
 .pool-machine-rail>span:not(.pool-muted){width:7px;height:18px;border-radius:3px;background:#e9ad55}
 .pool-machine-rail>span.ready{background:#49aa83}
-.pool-machine-rail>span.disabled{background:hsl(var(--heroui-default-300))}
+.pool-machine-rail>span.offline{background:hsl(var(--heroui-danger-500))}
+.pool-machine-rail>span.muted{background:hsl(var(--heroui-default-300))}
 .pool-tile-caption{font-size:12px;line-height:1.7;color:hsl(var(--heroui-default-500));margin-top:9px;min-height:20px}
 .pool-tile-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid hsl(var(--heroui-default-100));padding-top:12px;margin-top:18px}
 .pool-tile-chevron{transition:transform .18s;transform:rotate(90deg)}
@@ -131,8 +137,7 @@
 .pool-machine-card>.pool-managed-node{display:flex;flex-direction:column;align-items:stretch;gap:12px;padding:0;font-size:13px}
 .pool-machine-card .pool-server-usage{padding-top:8px;border-top:1px solid hsl(var(--heroui-default-200));font-variant-numeric:tabular-nums}
 .pool-machine-card .pool-server-usage>strong{font-size:21px}
-.pool-machine-card .pool-server-actions{justify-content:flex-start!important;align-items:center;gap:6px;font-size:11px}
-.pool-machine-card .pool-server-actions>.pool-muted{flex-basis:100%}
+.pool-machine-card .pool-server-actions{justify-content:flex-start;align-items:center;gap:6px;font-size:11px}
 .pool-machine-card .pool-server-details{margin:12px 0 0;padding-top:10px;border-top:1px solid hsl(var(--heroui-default-200))}
 .pool-machine-card .pool-server-details>summary{font-size:12px}
 .pool-machine-card .pool-monitor-grid{grid-template-columns:1fr;gap:8px}
@@ -142,5 +147,5 @@
 @media(min-width:1550px){.pool-setup .pool-machine-grid{grid-template-columns:repeat(4,minmax(0,1fr));}}
 @media(max-width:1250px){.pool-setup .pool-tile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pool-machine-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:760px){.pool-setup .pool-tile-grid{grid-template-columns:1fr;gap:14px}.pool-setup .pool-tile{padding:18px;border-radius:19px}.pool-tile-metrics{margin-top:20px}.pool-tile-metrics dd{font-size:27px}}
-@media(max-width:540px){.pool-machine-grid{grid-template-columns:1fr}.pool-tile-title{gap:9px}.pool-tile-icon{width:36px;height:36px;border-radius:12px}.pool-tile-title h2{font-size:16px}.pool-tile-top{gap:8px}.pool-tile-top>.pool-pill{font-size:10px;max-width:100px;white-space:normal;text-align:center}.pool-tile-context{display:block}.pool-tile-context>span{display:block;margin-bottom:4px}}
+@media(max-width:540px){.pool-machine-grid{grid-template-columns:1fr}.pool-tile-title{gap:9px}.pool-tile-icon{width:36px;height:36px;border-radius:12px}.pool-tile-title h2{font-size:16px}.pool-tile-top{gap:8px}.pool-tile-top>.pool-dns-tag{font-size:10px;max-width:100px;white-space:normal;text-align:center}.pool-tile-context{display:block}.pool-tile-context>span{display:block;margin-bottom:4px}}
 @media(prefers-reduced-motion:reduce){.pool-tile,.pool-tile-chevron{transition:none}}

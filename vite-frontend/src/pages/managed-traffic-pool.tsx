@@ -38,6 +38,23 @@ const dnsStates: Record<string, string> = {
   dns_error: '解析同步失败',
 };
 
+function serverHealth(server: ConfiguredServer) {
+  const state = states[server.status] ?? { label: '检查中', tone: 'warn' };
+  const probe = server.probe;
+  if (server.status !== 'healthy' || !probe?.port || !probe.result) return state;
+  if (probe.result === 'reachable') return { label: `TCP ${probe.port} · 可达`, tone: '' };
+  return {
+    label: `TCP ${probe.port} · ${tcpStates[probe.result] ?? '待确认'}`,
+    tone: 'warn',
+  };
+}
+
+function serverDns(server: ConfiguredServer) {
+  if (server.published) return { label: '已加入解析', tone: 'published' };
+  if (server.previousAddressPublished) return { label: '旧地址仍在解析', tone: 'old-address' };
+  return { label: server.published === null ? '解析待核实' : '未加入解析', tone: '' };
+}
+
 const gb = (bytes: number) => number.format(bytes / GB) + ' GB';
 const time = (ms: number | null | undefined) => ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '暂无';
 const percent = (value: number | null | undefined) => value == null ? '—' : number.format(value) + '%';
@@ -373,7 +390,8 @@ export default function ManagedTrafficPoolPage() {
         const snapshot = expanded && current ? current : summaries[item.id];
         const tilePool = snapshot?.pool ?? item;
         const summary = summarizePool(snapshot?.servers, tilePool.dnsStatus);
-        const failed = summaryErrors[item.id];
+        const failed = Boolean(summaryErrors[item.id] && !(expanded && current));
+        const problemCount = snapshot?.servers.filter(server => serverHealth(server).tone === 'offline').length ?? 0;
         const detailId = 'pool-machines-' + item.id;
         return <article className={'pool-tile' + (expanded ? ' is-expanded' : '')} key={item.id}>
           <div className="pool-tile-top">
@@ -381,23 +399,26 @@ export default function ManagedTrafficPoolPage() {
               <span className="pool-tile-icon"><ConsoleIcon name="traffic-pools" size={21}/></span>
               <div><h2>{tilePool.name}</h2><code>{tilePool.domain || '尚未配置域名'}</code></div>
             </div>
-            <span className={'pool-pill ' + (tilePool.dnsStatus === 'synced' ? '' : 'warn')}>
+            <span className={'pool-dns-tag ' + (tilePool.dnsStatus === 'synced' ? 'published' : tilePool.dnsStatus === 'dns_error' ? 'failed' : '')}>
               {dnsStates[tilePool.dnsStatus] ?? '解析同步中'}
             </span>
           </div>
           <dl className="pool-tile-metrics">
-            <div><dt>可用入口</dt><dd>{snapshot ? summary.serving : '—'}<small> / {snapshot ? summary.total : '—'} 台</small></dd></div>
+            <div><dt>可用入口</dt><dd>{snapshot && !failed ? summary.serving : '—'}<small> / {snapshot ? summary.total : '—'} 台</small></dd></div>
             <div><dt>已核实可用余量</dt><dd>{!failed && summary.availableBytes != null ? number.format(summary.availableBytes / GB) : '—'}<small> GB</small></dd></div>
           </dl>
           <div className="pool-machine-rail" aria-label={tilePool.name + '入口状态'}>
-            {snapshot?.servers.length ? snapshot.servers.map(server => <span key={server.id}
-              className={server.published && server.status === 'healthy' && server.probe?.reporting ? 'ready' : server.status === 'maintenance' ? 'disabled' : 'unavailable'}
-              title={(server.name || server.ip) + ' · ' + (states[server.status]?.label ?? '检查中')}/>)
+            {snapshot?.servers.length ? snapshot.servers.map(server => {
+              const health = serverHealth(server);
+              return <span key={server.id} className={health.tone || 'ready'}
+                title={`${server.name || server.ip} · ${health.label} · ${serverDns(server).label}`}/>;
+            })
               : <span className="pool-muted">{snapshot ? '还没有挂载服务器' : failed ? '摘要暂时无法读取' : '正在读取服务器摘要…'}</span>}
           </div>
           <p className="pool-tile-caption">{failed ? '摘要刷新失败，展开后重试' : snapshot
-            ? summary.online + ' 台上报正常 · ' + summary.published + ' 台已加入解析'
-              + (summary.unknownQuota ? ' · ' + summary.unknownQuota + ' 台余量待核实' : '')
+            ? <>{summary.online} 台上报正常 · {summary.published} 台已加入解析
+              {problemCount > 0 && <span className="pool-health-warning"> · {problemCount} 台异常</span>}
+              {summary.unknownQuota > 0 && ` · ${summary.unknownQuota} 台余量待核实`}</>
             : '服务器与云商余量读取中'}</p>
           <div className="pool-tile-footer">
             <Button size="sm" variant="light" onPress={() => openSettings(tilePool)} startContent={<ConsoleIcon name="settings" size={15}/>}>池设置</Button>
@@ -407,9 +428,9 @@ export default function ManagedTrafficPoolPage() {
               aria-label={(expanded ? '收起' : '展开') + tilePool.name + '服务器'}>{expanded ? '收起服务器' : '展开服务器'}</Button>
           </div>
           {expanded && pool && <div id={detailId} className="pool-tile-details">
-            <div className="pool-tile-context"><span>隧道：{pool.tunnelId
+            <div className="pool-tile-context"><span>隧道 {pool.tunnelId
               ? tunnels.find(tunnel => tunnel.id === pool.tunnelId)?.name ?? ('隧道 #' + pool.tunnelId)
-              : '首台服务器安装后创建'}</span><span>展开后每 5 秒刷新</span></div>
+              : '在首台服务器安装后创建'}</span></div>
       <section className="pool-expanded-body" aria-label={pool.name + '服务器列表'}>
         <div className="pool-card-head">
           <div><h2>服务器</h2>{current && <p className="pool-muted">{online} 台在线 / 共 {rows.length} 台
@@ -437,14 +458,9 @@ export default function ManagedTrafficPoolPage() {
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
           <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
         <div className="pool-machine-grid">{rows.map(server => {
-          const state = states[server.status] ?? { label: '检查中', tone: 'warn' };
+          const health = serverHealth(server);
+          const dns = serverDns(server);
           const quota = server.providerQuota;
-          const probe = server.probe;
-          const recentProbe = server.status === 'healthy' && probe?.port ? probe : null;
-          const label = recentProbe?.result
-            ? `TCP ${recentProbe.port} · ${recentProbe.result === 'reachable' ? '可达' : tcpStates[recentProbe.result] ?? '未知'}`
-            : state.label;
-          const tone = recentProbe?.result && recentProbe.result !== 'reachable' ? 'warn' : state.tone;
           return <article className="pool-server-record pool-machine-card" key={server.id}><div className="pool-node pool-managed-node">
             <div className="min-w-0">
               {server.name && server.name !== '池节点 ' + server.ip && <strong className="block break-all">{server.name}</strong>}
@@ -456,10 +472,9 @@ export default function ManagedTrafficPoolPage() {
               {quota ? <><strong>{gb(quota.remainingBytes)}</strong><small className="pool-muted block">云商剩余{server.providerQuotaStale && ' · 数据已过期'}</small></>
                 : <span className="pool-muted">暂无云商用量</span>}
             </div>
-            <div className="pool-row-actions pool-server-actions justify-end">
-              {server.published != null && <span className="pool-muted">{server.published ? '已加入解析'
-                : server.previousAddressPublished ? '旧地址仍在解析' : '未加入解析'}</span>}
-              <span className={'pool-pill ' + tone}>{label}</span>
+            <div className="pool-row-actions pool-server-actions">
+              <span className={'pool-pill ' + health.tone}>{health.label}</span>
+              <span className={'pool-dns-tag ' + dns.tone}>{dns.label}</span>
               {server.port != null && server.status !== 'installing' && <Button size="sm" variant="light"
                 onPress={() => openServers(pool, server, server.status === 'failed' ? 'retry' : 'address')}>
                 {server.status === 'failed' ? '重试' : '更换 IP'}</Button>}
