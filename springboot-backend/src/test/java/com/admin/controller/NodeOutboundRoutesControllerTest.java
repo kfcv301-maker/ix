@@ -77,7 +77,37 @@ class NodeOutboundRoutesControllerTest {
                     .andExpect(jsonPath("$.code").value(0))
                     .andExpect(jsonPath("$.data.routes[0].editable").value(true))
                     .andExpect(jsonPath("$.data.routes[0].forwardName").value("本地测试规则"))
-                    .andExpect(jsonPath("$.data.routes[0].uploadBytes").value("18446744073709551615"));
+                    .andExpect(jsonPath("$.data.routes[0].uploadBytes").value("18446744073709551615"))
+                    .andExpect(jsonPath("$.data.routes[0].health").doesNotExist());
+        }
+    }
+
+    @Test
+    void exposesVerifiedTcpProbeDetailsAndRejectsInconsistentEligibility() throws Exception {
+        when(controller.nodeService.getById(26L)).thenReturn(new Node());
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var report = new GostDto();
+        report.setResponseType("GetOutboundRoutesResponse");
+        report.setMsg("OK");
+        var payload = JSONObject.parseObject("""
+                {"version":1,"routes":[{"service":"123_5_34_tcp","protocol":"tcp","position":1,
+                 "address":"192.0.2.1:443","strategy":"fifo","uploadBytes":"0","downloadBytes":"0",
+                 "active":0,"lastDial":0,"health":{"state":"unhealthy","eligible":false,
+                 "checkedAt":1760000000000,"failures":3,"successes":0,"failureThreshold":3,
+                 "recoveryThreshold":2,"intervalSeconds":10,"timeoutSeconds":3}}]}
+                """);
+        report.setData(payload);
+        try (var socket = mockStatic(WebSocketServer.class)) {
+            socket.when(() -> WebSocketServer.nodeConnectionIdentity(26L)).thenReturn("fixture-session");
+            socket.when(() -> WebSocketServer.send_msg(26L, Map.of("offset", 0), "GetOutboundRoutes")).thenReturn(report);
+            mvc.perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content("{\"nodeId\":26}"))
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.routes[0].health.state").value("unhealthy"))
+                    .andExpect(jsonPath("$.data.routes[0].health.eligible").value(false))
+                    .andExpect(jsonPath("$.data.routes[0].health.failures").value(3));
+            payload.getJSONArray("routes").getJSONObject(0).getJSONObject("health").put("eligible", true);
+            mvc.perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content("{\"nodeId\":26}"))
+                    .andExpect(jsonPath("$.msg").value("节点返回的出站数据格式无效"));
         }
     }
 }

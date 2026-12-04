@@ -50,6 +50,35 @@ func listenOutboundTCP(t *testing.T) *net.TCPListener {
 	return listener
 }
 
+func waitOutboundHealth(t *testing.T, ws *websocket.Conn, ready func(outboundPage) bool) outboundPage {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		page := requestOutboundPage(t, ws, 0)
+		if ready(page) {
+			return page
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("initial background health check did not finish: %+v", page)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func readInitialProbe(t *testing.T, listener *net.TCPListener) {
+	t.Helper()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	var payload [1]byte
+	if n, err := conn.Read(payload[:]); n != 0 || err != io.EOF {
+		t.Fatalf("TCP health checks must connect and close without sending payload: %d / %v", n, err)
+	}
+}
+
 func TestOutboundFailoverAndProxyPayloadCounters(t *testing.T) {
 	ws := proxyCommandSocket(t)
 	backup := listenOutboundTCP(t)
@@ -63,10 +92,14 @@ func TestOutboundFailoverAndProxyPayloadCounters(t *testing.T) {
 	}
 	sendProxyServiceCommand(t, ws, "AddService", cfg, true)
 
-	before := requestOutboundPage(t, ws, 0)
+	before := waitOutboundHealth(t, ws, func(page outboundPage) bool {
+		return len(page.Routes) == 2 && page.Routes[0].Health != nil && page.Routes[0].Health.Failures == 1 &&
+			page.Routes[1].Health != nil && page.Routes[1].Health.Eligible
+	})
 	if len(before.Routes) != 2 || before.Routes[0].LastDial != 0 || before.Routes[1].LastDial != 0 {
 		t.Fatalf("untried destinations must be visible: %+v", before)
 	}
+	readInitialProbe(t, backup)
 	checkCommandProxyWire(t, backup, cfg.Name, 2)
 	stamp := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes("gost.json", stamp, stamp); err != nil {
@@ -77,7 +110,7 @@ func TestOutboundFailoverAndProxyPayloadCounters(t *testing.T) {
 		t.Fatalf("unexpected destinations: %+v", after)
 	}
 	first, second := after.Routes[0], after.Routes[1]
-	if first.Address != primary || first.LastDial >= 0 || first.Upload != 0 || first.Download != 0 ||
+	if first.Address != primary || first.LastDial != 0 || first.Upload != 0 || first.Download != 0 ||
 		second.Address != backup.Addr().String() || second.LastDial <= 0 || second.Upload != 3 ||
 		second.Download != 5 || second.Strategy != "fifo" || second.Protocol != "tcp" {
 		t.Fatalf("wrong attribution or PROXY header counted: first=%+v, second=%+v", first, second)
@@ -118,6 +151,10 @@ func TestOutboundRandomAndPagination(t *testing.T) {
 		Nodes:    []*config.ForwardNodeConfig{{Name: "first", Addr: a.Addr().String()}, {Name: "second", Addr: b.Addr().String()}},
 	}
 	sendProxyServiceCommand(t, ws, "AddService", cfg, true)
+	waitOutboundHealth(t, ws, func(page outboundPage) bool {
+		return len(page.Routes) == 2 && page.Routes[0].Health != nil && page.Routes[0].Health.Eligible &&
+			page.Routes[1].Health != nil && page.Routes[1].Health.Eligible
+	})
 	serviceAddr := registry.ServiceRegistry().Get(cfg.Name).Addr().String()
 	for i := 0; i < exchanges; i++ {
 		conn, err := net.DialTimeout("tcp", serviceAddr, time.Second)
@@ -175,6 +212,11 @@ func TestOutboundRelayTCPFailoverAndUDPIsolation(t *testing.T) {
 		Nodes:    []*config.ForwardNodeConfig{{Name: "udp-primary", Addr: udp.LocalAddr().String()}, {Name: "tcp-backup", Addr: tcpBackup.Addr().String()}},
 	}
 	sendProxyServiceCommand(t, ws, "AddService", cfg, true)
+	waitOutboundHealth(t, ws, func(page outboundPage) bool {
+		return len(page.Routes) == 4 && page.Routes[0].Health != nil && page.Routes[0].Health.Failures == 1 &&
+			page.Routes[1].Health != nil && page.Routes[1].Health.Eligible
+	})
+	readInitialProbe(t, tcpBackup)
 	addr := registry.ServiceRegistry().Get(cfg.Name).Addr().String()
 	openRelay := func(cmd relay.CmdType) net.Conn {
 		t.Helper()
@@ -227,7 +269,7 @@ func TestOutboundRelayTCPFailoverAndUDPIsolation(t *testing.T) {
 		t.Fatalf("expected separate per-protocol counters: %+v", page)
 	}
 	tcpPrimary, tcpSecond, udpPrimary, udpSecond := page.Routes[0], page.Routes[1], page.Routes[2], page.Routes[3]
-	if tcpPrimary.LastDial >= 0 || tcpSecond.Upload != 3 || udpPrimary.Protocol != "udp" ||
+	if tcpPrimary.LastDial != 0 || tcpSecond.Upload != 3 || udpPrimary.Protocol != "udp" || udpPrimary.Health != nil ||
 		udpPrimary.Upload != 2 || udpPrimary.Download != 2 || udpSecond.LastDial != 0 {
 		details, _ := json.Marshal(page)
 		t.Fatalf("unexpected relay accounting: %s", details)

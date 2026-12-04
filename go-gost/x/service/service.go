@@ -197,6 +197,7 @@ func (s *defaultService) Serve() error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	s.options.outboundRoutes.StartHealth(ctx)
 
 	if s.status.Stats() != nil {
 		go s.observeStats(ctx)
@@ -367,6 +368,7 @@ func (s *defaultService) Close() error {
 		for _, conn := range active {
 			conn.Close()
 		}
+		s.options.outboundRoutes.StopHealth()
 		if closer, ok := s.handler.(io.Closer); ok {
 			closer.Close()
 		}

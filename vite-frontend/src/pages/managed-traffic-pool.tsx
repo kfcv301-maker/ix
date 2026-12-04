@@ -11,6 +11,7 @@ import {
 import { ConsoleIcon } from '@/components/console-ui';
 import { JwtUtil } from '@/utils/jwt';
 import { newForwardPath } from '@/utils/forward-workflow';
+import { summarizePool } from '@/utils/pool-summary';
 import './traffic-pools.css';
 
 const GB = 1_000_000_000;
@@ -105,6 +106,8 @@ export default function ManagedTrafficPoolPage() {
   const [pools, setPools] = useState<ConfiguredPool[] | null>(null);
   const [selected, setSelected] = useState('');
   const [detail, setDetail] = useState<{ pool: ConfiguredPool; servers: ConfiguredServer[] } | null>(null);
+  const [summaries, setSummaries] = useState<Record<string, { pool: ConfiguredPool; servers: ConfiguredServer[] }>>({});
+  const [summaryErrors, setSummaryErrors] = useState<Record<string, boolean>>({});
   const [tunnels, setTunnels] = useState<TunnelOption[]>([]);
   const [settings, setSettings] = useState<PoolSettings | null>(null);
   const [servers, setServers] = useState<ServerDialog | null>(null);
@@ -125,7 +128,7 @@ export default function ManagedTrafficPoolPage() {
       if (request !== listRequest.current) return;
       if (reply.code !== 0) throw new Error(reply.msg);
       setPools(reply.data);
-      setSelected(current => reply.data.some(pool => pool.id === current) ? current : reply.data[0]?.id ?? '');
+      setSelected(current => reply.data.some(pool => pool.id === current) ? current : '');
       setError('');
     } catch (failure) {
       if (request === listRequest.current) setError(failure instanceof Error ? failure.message : '无法读取流量池');
@@ -139,6 +142,8 @@ export default function ManagedTrafficPoolPage() {
       if (request !== detailRequest.current) return;
       if (reply.code !== 0) throw new Error(reply.msg);
       setDetail(reply.data);
+      setSummaries(items => ({ ...items, [id]: reply.data }));
+      setSummaryErrors(items => ({ ...items, [id]: false }));
       setError('');
     } catch (failure) {
       if (request === detailRequest.current) setError(failure instanceof Error ? failure.message : '无法读取服务器');
@@ -151,8 +156,33 @@ export default function ManagedTrafficPoolPage() {
     void getTunnelList().then(reply => {
       if (reply.code === 0 && Array.isArray(reply.data)) setTunnels(reply.data);
     }).catch(() => {});
-    return () => { ++listRequest.current; };
+    const timer = window.setInterval(() => void reloadPools(), 30000);
+    return () => { ++listRequest.current; window.clearInterval(timer); };
   }, [admin, reloadPools]);
+
+  // Keep collapsed cards useful without installing another monitor or changing DNS.
+  // Three workers bound API concurrency even for accounts with many pools.
+  useEffect(() => {
+    if (!admin || !pools?.length) return;
+    let active = true;
+    let index = 0;
+    const refresh = async () => {
+      while (active && index < pools.length) {
+        const id = pools[index++].id;
+        try {
+          const reply = await getConfiguredPool(id);
+          if (!active) return;
+          if (reply.code !== 0) throw new Error(reply.msg);
+          setSummaries(items => ({ ...items, [id]: reply.data }));
+          setSummaryErrors(items => ({ ...items, [id]: false }));
+        } catch {
+          if (active) setSummaryErrors(items => ({ ...items, [id]: true }));
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(3, pools.length) }, refresh));
+    return () => { active = false; };
+  }, [admin, pools]);
 
   useEffect(() => {
     if (!admin || !selected) return;
@@ -337,25 +367,50 @@ export default function ManagedTrafficPoolPage() {
       <h2>还没有流量池</h2>
       <p className="pool-muted">先设置入口域名、DNS 和隧道，再添加服务器。</p>
     </section>}
-    {!!pools?.length && <div className="pool-tabs" aria-label="选择流量池">
-      {pools.map(item => <Button key={item.id} size="sm" variant={item.id === selected ? 'solid' : 'light'}
-        color={item.id === selected ? 'primary' : 'default'} aria-pressed={item.id === selected}
-        onPress={() => setSelected(item.id)}>{item.name}</Button>)}
-    </div>}
-    {pool && <>
-      <section className="pool-card" aria-label="流量池设置">
-        <div className="pool-card-head"><h2>{pool.name}</h2>
-          <Button size="sm" variant="light" onPress={() => openSettings(pool)}>池设置</Button>
-        </div>
-        <div className="pool-setup-summary">
-          <div><span className="pool-muted">入口域名</span><code>{pool.domain || '未配置'}</code></div>
-          <div><span className="pool-muted">隧道</span><strong>{pool.tunnelId
-            ? tunnels.find(tunnel => tunnel.id === pool.tunnelId)?.name ?? ('隧道 #' + pool.tunnelId)
-            : '首台服务器安装后创建'}</strong></div>
-          <div><span className="pool-muted">DNS</span><strong>{dnsStates[pool.dnsStatus] ?? '解析同步中'}</strong></div>
-        </div>
-      </section>
-      <section className="pool-card" aria-label="服务器列表">
+    {!!pools?.length && <div className="pool-tile-grid" aria-label="流量池列表">
+      {pools.map(item => {
+        const expanded = selected === item.id;
+        const snapshot = expanded && current ? current : summaries[item.id];
+        const tilePool = snapshot?.pool ?? item;
+        const summary = summarizePool(snapshot?.servers, tilePool.dnsStatus);
+        const failed = summaryErrors[item.id];
+        const detailId = 'pool-machines-' + item.id;
+        return <article className={'pool-tile' + (expanded ? ' is-expanded' : '')} key={item.id}>
+          <div className="pool-tile-top">
+            <div className="pool-tile-title">
+              <span className="pool-tile-icon"><ConsoleIcon name="traffic-pools" size={21}/></span>
+              <div><h2>{tilePool.name}</h2><code>{tilePool.domain || '尚未配置域名'}</code></div>
+            </div>
+            <span className={'pool-pill ' + (tilePool.dnsStatus === 'synced' ? '' : 'warn')}>
+              {dnsStates[tilePool.dnsStatus] ?? '解析同步中'}
+            </span>
+          </div>
+          <dl className="pool-tile-metrics">
+            <div><dt>可用入口</dt><dd>{snapshot ? summary.serving : '—'}<small> / {snapshot ? summary.total : '—'} 台</small></dd></div>
+            <div><dt>已核实可用余量</dt><dd>{!failed && summary.availableBytes != null ? number.format(summary.availableBytes / GB) : '—'}<small> GB</small></dd></div>
+          </dl>
+          <div className="pool-machine-rail" aria-label={tilePool.name + '入口状态'}>
+            {snapshot?.servers.length ? snapshot.servers.map(server => <span key={server.id}
+              className={server.published && server.status === 'healthy' && server.probe?.reporting ? 'ready' : server.status === 'maintenance' ? 'disabled' : 'unavailable'}
+              title={(server.name || server.ip) + ' · ' + (states[server.status]?.label ?? '检查中')}/>)
+              : <span className="pool-muted">{snapshot ? '还没有挂载服务器' : failed ? '摘要暂时无法读取' : '正在读取服务器摘要…'}</span>}
+          </div>
+          <p className="pool-tile-caption">{failed ? '摘要刷新失败，展开后重试' : snapshot
+            ? summary.online + ' 台上报正常 · ' + summary.published + ' 台已加入解析'
+              + (summary.unknownQuota ? ' · ' + summary.unknownQuota + ' 台余量待核实' : '')
+            : '服务器与云商余量读取中'}</p>
+          <div className="pool-tile-footer">
+            <Button size="sm" variant="light" onPress={() => openSettings(tilePool)} startContent={<ConsoleIcon name="settings" size={15}/>}>池设置</Button>
+            <Button size="sm" variant={expanded ? 'flat' : 'light'} color="primary" aria-expanded={expanded}
+              aria-controls={expanded ? detailId : undefined} onPress={() => setSelected(expanded ? '' : item.id)}
+              endContent={<ConsoleIcon name="chevron" size={15} className={'pool-tile-chevron' + (expanded ? ' open' : '')}/>}
+              aria-label={(expanded ? '收起' : '展开') + tilePool.name + '服务器'}>{expanded ? '收起服务器' : '展开服务器'}</Button>
+          </div>
+          {expanded && pool && <div id={detailId} className="pool-tile-details">
+            <div className="pool-tile-context"><span>隧道：{pool.tunnelId
+              ? tunnels.find(tunnel => tunnel.id === pool.tunnelId)?.name ?? ('隧道 #' + pool.tunnelId)
+              : '首台服务器安装后创建'}</span><span>展开后每 5 秒刷新</span></div>
+      <section className="pool-expanded-body" aria-label={pool.name + '服务器列表'}>
         <div className="pool-card-head">
           <div><h2>服务器</h2>{current && <p className="pool-muted">{online} 台在线 / 共 {rows.length} 台
             {pool.dnsStatus === 'synced' && (' · ' + published.length + ' 台已加入解析')}</p>}</div>
@@ -381,7 +436,7 @@ export default function ManagedTrafficPoolPage() {
         {current && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
           <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
-        {rows.map(server => {
+        <div className="pool-machine-grid">{rows.map(server => {
           const state = states[server.status] ?? { label: '检查中', tone: 'warn' };
           const quota = server.providerQuota;
           const probe = server.probe;
@@ -390,7 +445,7 @@ export default function ManagedTrafficPoolPage() {
             ? `TCP ${recentProbe.port} · ${recentProbe.result === 'reachable' ? '可达' : tcpStates[recentProbe.result] ?? '未知'}`
             : state.label;
           const tone = recentProbe?.result && recentProbe.result !== 'reachable' ? 'warn' : state.tone;
-          return <article className="pool-server-record" key={server.id}><div className="pool-node pool-managed-node">
+          return <article className="pool-server-record pool-machine-card" key={server.id}><div className="pool-node pool-managed-node">
             <div className="min-w-0">
               {server.name && server.name !== '池节点 ' + server.ip && <strong className="block break-all">{server.name}</strong>}
               <code className="block break-all">{server.ip || '—'}</code>
@@ -410,9 +465,12 @@ export default function ManagedTrafficPoolPage() {
                 {server.status === 'failed' ? '重试' : '更换 IP'}</Button>}
             </div>
           </div><ServerDetails server={server}/></article>;
-        })}
+        })}</div>
       </section>
-    </>}
+          </div>}
+        </article>;
+      })}
+    </div>}
     <Modal isOpen={Boolean(servers || settings || installPool)} onClose={close} isDismissable={!busy} isKeyboardDismissDisabled={busy}
       size={servers || installPool ? '3xl' : 'lg'} scrollBehavior="inside">
       <ModalContent>

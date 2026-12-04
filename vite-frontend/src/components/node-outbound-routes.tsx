@@ -7,9 +7,9 @@ import { Spinner } from '@heroui/spinner';
 import { getNodeOutboundRoutes, type NodeOutboundPage, type NodeOutboundRoute } from '@/api';
 
 const strategyLabels = {
-  fifo: '主备',
+  fifo: '故障转移',
   rand: '随机均衡',
-  round: '轮询',
+  round: '负载均衡',
   hash: 'IP 哈希',
 };
 
@@ -21,7 +21,17 @@ function formatBytes(value: number) {
   return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: index ? 2 : 0 }).format(amount)} ${units[index]}`;
 }
 
-function routeStatus(route: NodeOutboundRoute): { label: string; color: 'default' | 'success' | 'danger' } {
+function routeStatus(route: NodeOutboundRoute): { label: string; color: 'default' | 'success' | 'danger' | 'warning' } {
+  if (route.health) {
+    const h = route.health;
+    if (h.state === 'unhealthy') return { label: '已摘除', color: 'danger' };
+    if (h.state === 'stale') return { label: '探测过期 · 已停用', color: 'danger' };
+    if (h.state === 'recovering') return { label: `恢复确认 ${h.successes}/${h.recoveryThreshold}`, color: 'warning' };
+    if (h.state === 'degraded') return { label: `连续失败 ${h.failures}/${h.failureThreshold} · 仍可转发`, color: 'warning' };
+    if (h.state === 'healthy') return { label: '探测正常', color: 'success' };
+    if (h.failures) return { label: `连续失败 ${h.failures}/${h.failureThreshold} · 暂不转发`, color: 'warning' };
+    return { label: '等待探测 · 暂不转发', color: 'default' };
+  }
   if (route.lastDial < 0) return { label: route.protocol === 'tcp' ? '上次连接失败' : '上次打开失败', color: 'danger' };
   if (route.protocol === 'tcp' && route.lastDial > 0) return { label: '上次连通', color: 'success' };
   if (Number(route.downloadBytes) > 0) return { label: '已收到数据', color: 'success' };
@@ -61,6 +71,9 @@ function OutboundDestination({ route }: { route: NodeOutboundRoute }) {
     {route.lastDial !== 0 && <div className="mt-2 text-xs text-default-500">
       最近拨号 {new Date(Math.abs(route.lastDial)).toLocaleString('zh-CN', { hour12: false })}
     </div>}
+    {!!route.health?.checkedAt && <p className="mt-1 text-xs text-default-500">
+      最近 TCP 探测 {new Date(route.health.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+    </p>}
   </li>;
 }
 
@@ -74,33 +87,46 @@ export function NodeOutboundRoutesModal({ node, onClose }: { node: { id: number;
 
   useEffect(() => {
     let current = true;
+    let timer: number | undefined;
     setLoading(true);
     setError('');
-    getNodeOutboundRoutes(node.id, offset).then(response => {
-      if (!current) return;
-      if (response.code !== 0 || !response.data) {
-        setPage(null);
-        setError(response.msg || '暂时无法获取出站路由');
-        return;
+    const load = async () => {
+      try {
+        const response = await getNodeOutboundRoutes(node.id, offset);
+        if (!current) return;
+        if (response.code !== 0 || !response.data) throw new Error(response.msg || '暂时无法获取出站路由');
+        setPage(response.data);
+        setError('');
+      } catch (failure) {
+        if (current) {
+          setPage(null);
+          setError(failure instanceof Error ? failure.message : '暂时无法获取出站路由');
+        }
+      } finally {
+        if (current) {
+          setLoading(false);
+          timer = window.setTimeout(poll, 10000);
+        }
       }
-      setPage(response.data);
-    }).catch(() => {
-      if (current) {
-        setPage(null);
-        setError('暂时无法获取出站路由');
-      }
-    }).finally(() => {
-      if (current) setLoading(false);
-    });
-    return () => { current = false; };
+    };
+    const poll = () => {
+      if (document.hidden) timer = window.setTimeout(poll, 10000);
+      else void load();
+    };
+    void load();
+    return () => { current = false; window.clearTimeout(timer); };
   }, [node.id, offset, refresh]);
 
   const next = page?.nextOffset;
+  const health = page?.routes.find(route => route.health)?.health;
   return <Modal isOpen onClose={onClose} placement="center" scrollBehavior="inside" size="2xl">
     <ModalContent>
       <ModalHeader>{node.name} · 出站路由</ModalHeader>
       <ModalBody>
-        <p className="text-sm text-default-500">按转发规则和目标地址统计。本次服务运行累计，服务重建或 Agent 重启后重新计数。连接状态取自实际转发。</p>
+        <p className="text-sm text-default-500">流量按本次服务运行累计，页面每 10 秒刷新。</p>
+        {!loading && health && <p className="text-xs text-default-500">
+          TCP 每 {health.intervalSeconds} 秒探测。连续失败 {health.failureThreshold} 次摘除，连续成功 {health.recoveryThreshold} 次恢复。
+        </p>}
         {loading ? <div role="status" className="flex items-center gap-2 py-6 text-sm"><Spinner size="sm" />正在读取出站路由</div>
           : error ? <p role="status" className="rounded-xl bg-default-100 p-4 text-sm">{error}</p>
           : !page?.routes.length ? <p className="rounded-xl bg-default-100 p-4 text-sm">

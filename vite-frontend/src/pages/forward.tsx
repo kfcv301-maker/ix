@@ -241,7 +241,6 @@ export default function ForwardPage() {
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
-  const [openOutboundSettings, setOpenOutboundSettings] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const submitBusyRef = useRef(false);
   const createRequests = useRef(createForwardRequestCache());
@@ -702,7 +701,6 @@ export default function ForwardPage() {
   const handleAdd = (sourceHost?: VpsHost, requestedTunnel?: Tunnel) => {
     const initialTunnel = requestedTunnel ?? (tunnels.length === 1 ? tunnels[0] : null);
     setIsEdit(false);
-    setOpenOutboundSettings(false);
     setForm({
       name: '',
       tunnelId: initialTunnel ? Number(initialTunnel.id) : null,
@@ -722,7 +720,7 @@ export default function ForwardPage() {
   };
 
   // 编辑转发
-  const handleEdit = (forward: Forward, fromOutboundRoutes = false) => {
+  const handleEdit = (forward: Forward) => {
     // API payloads may encode IDs as either numbers or strings. Normalize the
     // selected key so HeroUI can find the matching SelectItem reliably.
     const tunnelId = Number(forward.tunnelId);
@@ -731,7 +729,6 @@ export default function ForwardPage() {
       : Number(forward.vpsHostId);
     const selected = tunnels.find((tunnel) => String(tunnel.id) === String(forward.tunnelId));
     setIsEdit(true);
-    setOpenOutboundSettings(fromOutboundRoutes);
     setForm({
       id: forward.id,
       userId: forward.userId,
@@ -767,7 +764,7 @@ export default function ForwardPage() {
 
     if (editId !== null) {
       const forward = isAdministrator ? forwards.find(item => String(item.id) === editId) : undefined;
-      if (forward && forward.status !== 2 && forward.status !== 3) handleEdit(forward, true);
+      if (forward && forward.status !== 2 && forward.status !== 3) handleEdit(forward);
       else toast.error('该转发规则当前不可编辑。');
     } else if (tunnelId !== null) {
       const tunnel = tunnels.find(item => String(item.id) === tunnelId);
@@ -1336,9 +1333,9 @@ export default function ForwardPage() {
   const getStrategyDisplay = (strategy: string) => {
     switch (strategy) {
       case 'fifo':
-        return { color: 'primary', text: '主备' };
+        return { color: 'primary', text: '故障转移' };
       case 'round':
-        return { color: 'success', text: '轮询' };
+        return { color: 'success', text: '负载均衡' };
       case 'rand':
         return { color: 'warning', text: '随机' };
       case 'hash':
@@ -1882,7 +1879,7 @@ export default function ForwardPage() {
             {!isAdministrator && userGroups.flatMap(group => group.tunnelGroups).length > 0 && <div className="flex flex-wrap gap-2 p-3 border-b border-divider">{userGroups.flatMap(group => group.tunnelGroups).map(group => <Button key={group.tunnelId} size="sm" variant="flat" onPress={() => handleDiagnoseTunnelForwards(group)}>{group.tunnelName} · 一键 PING</Button>)}</div>}
             <div className="console-table-scroll" tabIndex={0} role="region" aria-label="转发规则列表，可横向滚动">
               <table className="console-table"><thead><tr>
-                {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>计费流量</th><th>负载策略</th><th>操作</th>
+                {bulkSelectionMode && <th>选择</th>}<th>规则名称</th><th>入口地址</th><th>目标地址</th><th>状态</th><th>计费流量</th><th>出站模式</th><th>操作</th>
               </tr></thead><tbody>{pagedForwards.map(forward => {
                 const status = forwardStatusDisplay(
                   forward.status, forward.syncError,
@@ -1897,7 +1894,7 @@ export default function ForwardPage() {
                   <td data-label="目标地址"><button type="button" className="console-address-button" title={forward.remoteAddr} onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}>{formatRemoteAddress(forward.remoteAddr)}</button>{(forward.proxyProtocol === 1 || forward.proxyProtocol === 2 || forward.proxyProtocol === 3) && <span className="console-table-secondary">{proxyProtocolLabel(forward.proxyProtocol)} · TCP</span>}</td>
                   <td data-label="状态"><div className="flex items-center gap-2"><span className={`console-status-dot status-${status.color}`}/><span>{status.text}</span></div>{forward.syncError && <span className="console-table-secondary text-warning" title={forward.syncError}>{forward.syncError}</span>}</td>
                   <td data-label="计费流量" className="whitespace-nowrap"><span title="客户端计费上传">↑ {formatFlow(forward.inFlow || 0)}</span><span className="console-table-secondary" title="客户端计费下载">↓ {formatFlow(forward.outFlow || 0)}</span></td>
-                  <td data-label="负载策略">{getStrategyDisplay(forward.strategy).text}{forward.interfaceName && <span className="console-table-secondary" title={forward.interfaceName}>{forward.interfaceName}</span>}</td>
+                  <td data-label="出站模式">{getStrategyDisplay(forward.strategy).text}{forward.interfaceName && <span className="console-table-secondary" title={forward.interfaceName}>{forward.interfaceName}</span>}</td>
                   <td className="console-cell-actions"><div className="flex items-center gap-2">
                     <Switch size="sm" aria-label={`${forward.serviceRunning ? '暂停' : '启动'}规则 ${forward.name}`} isSelected={forward.serviceRunning} onValueChange={() => handleServiceToggle(forward)} isDisabled={bulkApplying || (forward.status !== 1 && forward.status !== 0) || operatingForwardIds.has(forward.id)}/>
                     <Button size="sm" variant="light" isIconOnly aria-label={`编辑规则 ${forward.name}`} onPress={() => handleEdit(forward)} isDisabled={bulkApplying || forward.status === 2 || forward.status === 3}><ConsoleIcon name="edit" size={15}/></Button>
@@ -2063,13 +2060,13 @@ export default function ForwardPage() {
                   <Input aria-label="批量出口接口或 IP" placeholder="勾选后留空可清除此字段" value={bulkValues.interfaceName} isDisabled={!bulkFields.interfaceName || bulkApplying || bulkPreviewLoading} onValueChange={value => setBulkValue('interfaceName', value)} variant="bordered" />
                 </div>
                 <div className="space-y-2">
-                  <Switch size="sm" isSelected={bulkFields.strategy} isDisabled={bulkApplying || bulkPreviewLoading} onValueChange={enabled => setBulkField('strategy', enabled)}>修改负载策略</Switch>
-                  <Select aria-label="批量负载策略" selectedKeys={[bulkValues.strategy]} isDisabled={!bulkFields.strategy || bulkApplying || bulkPreviewLoading} onSelectionChange={keys => {
+                  <Switch size="sm" isSelected={bulkFields.strategy} isDisabled={bulkApplying || bulkPreviewLoading} onValueChange={enabled => setBulkField('strategy', enabled)}>修改出站模式</Switch>
+                  <Select aria-label="批量出站模式" selectedKeys={[bulkValues.strategy]} isDisabled={!bulkFields.strategy || bulkApplying || bulkPreviewLoading} onSelectionChange={keys => {
                     const key = Array.from(keys)[0];
                     if (key) setBulkValue('strategy', String(key));
                   }} variant="bordered">
-                    <SelectItem key="fifo">主备模式</SelectItem>
-                    <SelectItem key="round">轮询模式</SelectItem>
+                    <SelectItem key="fifo">故障转移</SelectItem>
+                    <SelectItem key="round">负载均衡</SelectItem>
                     <SelectItem key="rand">随机模式</SelectItem>
                     <SelectItem key="hash">IP 哈希模式</SelectItem>
                   </Select>
@@ -2288,8 +2285,22 @@ export default function ForwardPage() {
                       maxRows={6}
                     />
                     
-                    <details className="console-advanced-options" open={openOutboundSettings || undefined}>
-                      <summary>高级设置 <span>负载均衡 · 出口网卡 · Proxy Protocol</span></summary>
+                    {getAddressCount(form.remoteAddr) > 1 && <div className="space-y-2">
+                      <Select label="出站模式" selectedKeys={[form.strategy]} disallowEmptySelection variant="bordered"
+                        onSelectionChange={keys => {
+                          const strategy = Array.from(keys)[0];
+                          if (typeof strategy === 'string') setForm(previous => ({ ...previous, strategy }));
+                        }}>
+                        <SelectItem key="fifo">故障转移 · 按目标顺序优先使用</SelectItem>
+                        <SelectItem key="round">负载均衡 · 轮流分配新连接</SelectItem>
+                        <SelectItem key="rand">随机 · 从正常目标随机选取</SelectItem>
+                        <SelectItem key="hash">IP 哈希 · 按来源 IP 分配</SelectItem>
+                      </Select>
+                      <p className="text-xs text-default-500">新版节点每 10 秒探测一次 TCP。连续失败 3 次后，各模式均暂停向该目标发送新 TCP 连接，连续成功 2 次后恢复。</p>
+                    </div>}
+
+                    <details className="console-advanced-options">
+                      <summary>高级设置 <span>出口网卡 · Proxy Protocol</span></summary>
                       <div className="space-y-4 pt-4">
                     <div className="rounded-lg border border-divider p-3 space-y-3">
                       <Switch
@@ -2329,24 +2340,6 @@ export default function ForwardPage() {
                       description="用于多IP服务器指定使用那个IP请求远程地址，不懂的默认为空就行"
                     />
                     
-                    {getAddressCount(form.remoteAddr) > 1 && (
-                      <Select
-                        label="负载策略"
-                        placeholder="请选择负载均衡策略"
-                        selectedKeys={[form.strategy]}
-                        onSelectionChange={(keys) => {
-                          const selectedKey = Array.from(keys)[0] as string;
-                          setForm(prev => ({ ...prev, strategy: selectedKey }));
-                        }}
-                        variant="bordered"
-                        description="多个目标地址按此策略选择。支持故障转移的节点会在 TCP 建连失败时尝试其他目标。"
-                      >
-                        <SelectItem key="fifo" >主备模式 - 自上而下</SelectItem>
-                        <SelectItem key="round" >轮询模式 - 依次轮换</SelectItem>
-                        <SelectItem key="rand" >随机模式 - 随机选择</SelectItem>
-                        <SelectItem key="hash" >哈希模式 - IP哈希</SelectItem>
-                      </Select>
-                    )}
                       </div>
                     </details>
                   </div>

@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"runtime"
 	"strings"
 	"time"
@@ -328,9 +330,10 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 		)
 	}
 
+	handlerRouter := xchain.NewRouter(routerOpts...)
 	if rf := registry.HandlerRegistry().Get(cfg.Handler.Type); rf != nil {
 		h = rf(
-			handler.RouterOption(xchain.NewRouter(routerOpts...)),
+			handler.RouterOption(handlerRouter),
 			handler.AutherOption(auther),
 			handler.AuthOption(auth_parser.Info(cfg.Handler.Auth)),
 			handler.BypassOption(xbypass.BypassGroup(bypass_parser.List(cfg.Bypass, cfg.Bypasses...)...)),
@@ -349,18 +352,20 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 
 	var routes *outbound.Routes
 	if forwarder, ok := h.(handler.Forwarder); ok {
-		hop, err := parseForwarder(cfg.Forwarder, log)
+		protocol := outbound.ManagedProtocol(cfg.Name, cfg.Handler.Type)
+		managed := protocol != "" && cfg.Forwarder != nil && cfg.Forwarder.Name == "" &&
+			cfg.Forwarder.Hop == "" && len(cfg.Forwarder.Nodes) > 0
+		probed := managed && protocol != "udp" && len(cfg.Forwarder.Nodes) > 1
+		hop, err := parseForwarder(cfg.Forwarder, log, probed)
 		if err != nil {
 			return nil, err
 		}
-		protocol := outbound.ManagedProtocol(cfg.Name, cfg.Handler.Type)
-		if protocol != "" && cfg.Forwarder != nil && cfg.Forwarder.Name == "" &&
-			cfg.Forwarder.Hop == "" && len(cfg.Forwarder.Nodes) > 0 {
+		if managed {
 			// A relay serves both transports. Separate selectors so a UDP dial
 			// cannot clear a TCP failure or inherit TCP cooldown.
 			var udpHop = hop
 			if protocol == "relay" {
-				udpHop, err = parseForwarder(cfg.Forwarder, log)
+				udpHop, err = parseForwarder(cfg.Forwarder, log, false)
 				if err != nil {
 					return nil, err
 				}
@@ -370,6 +375,11 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 				strategy = cfg.Forwarder.Selector.Strategy
 			}
 			routes = outbound.New(cfg.Name, protocol, strategy, hop, udpHop)
+			if probed {
+				routes.SetProbeDialer(func(ctx context.Context, target *chain.Node) (net.Conn, error) {
+					return handlerRouter.Dial(ctx, "tcp", target.Addr)
+				})
+			}
 			hop = routes
 		}
 		forwarder.Forward(hop)
@@ -414,7 +424,7 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	return s, nil
 }
 
-func parseForwarder(cfg *config.ForwarderConfig, log logger.Logger) (hop.Hop, error) {
+func parseForwarder(cfg *config.ForwarderConfig, log logger.Logger, probed bool) (hop.Hop, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -468,6 +478,9 @@ func parseForwarder(cfg *config.ForwarderConfig, log logger.Logger) (hop.Hop, er
 			TLS:      node.TLS,
 			Metadata: node.Metadata,
 		})
+	}
+	if probed {
+		return hop_parser.ParseHopWithSelector(&hc, log, selector_parser.ProbedNodeSelector(cfg.Selector))
 	}
 	return hop_parser.ParseHop(&hc, log)
 }

@@ -32,6 +32,8 @@ public class NodeOutboundRoutesController extends BaseController {
     private static final Pattern SERVICE_NAME = Pattern.compile("([1-9][0-9]{0,18})_[0-9]{1,19}_[0-9]{1,19}_(tcp|udp|tls)");
     private static final Pattern BYTE_COUNT = Pattern.compile("[0-9]{1,20}");
     private static final Set<String> STRATEGIES = Set.of("fifo", "rand", "round", "hash");
+    private static final Set<String> PROBE_STATES = Set.of("checking", "stale", "degraded", "healthy", "recovering", "unhealthy");
+    private static final long MAX_TIMESTAMP = 253402300799999L;
 
     public record Request(@NotNull @Min(1) Long nodeId, @Min(0) int offset) {}
 
@@ -115,7 +117,7 @@ public class NodeOutboundRoutesController extends BaseController {
                 strategy == null || !STRATEGIES.contains(strategy) || address == null || address.isBlank() ||
                 address.length() > 262 || upload == null || !BYTE_COUNT.matcher(upload).matches() ||
                 download == null || !BYTE_COUNT.matcher(download).matches() || position < 1 || active < 0 ||
-                lastDial < -253402300799999L || lastDial > 253402300799999L) {
+                lastDial < -MAX_TIMESTAMP || lastDial > MAX_TIMESTAMP) {
             throw new IllegalArgumentException("invalid outbound route");
         }
         Map<String, Object> route = new LinkedHashMap<>();
@@ -129,6 +131,45 @@ public class NodeOutboundRoutesController extends BaseController {
         route.put("downloadBytes", download);
         route.put("active", active);
         route.put("lastDial", lastDial);
+        if (raw.containsKey("health")) {
+            if (!"tcp".equals(protocol) || !(raw.get("health") instanceof JSONObject health)) {
+                throw new IllegalArgumentException("invalid outbound health");
+            }
+            route.put("health", parseHealth(health));
+        }
         return route;
+    }
+
+    private Map<String, Object> parseHealth(JSONObject health) {
+        if (!(health.get("state") instanceof String state) || !PROBE_STATES.contains(state) ||
+                !(health.get("eligible") instanceof Boolean eligible) ||
+                eligible != (state.equals("healthy") || state.equals("degraded"))) {
+            throw new IllegalArgumentException("invalid outbound probe state");
+        }
+        long failureThreshold = healthNumber(health, "failureThreshold", 1, 100);
+        long recoveryThreshold = healthNumber(health, "recoveryThreshold", 1, 100);
+        long failures = healthNumber(health, "failures", 0, failureThreshold);
+        long successes = healthNumber(health, "successes", 0, recoveryThreshold);
+        long checkedAt = healthNumber(health, "checkedAt", 0, MAX_TIMESTAMP);
+        if ((failures > 0 && successes > 0) || (checkedAt == 0 && (!state.equals("checking") || failures > 0 || successes > 0))) {
+            throw new IllegalArgumentException("invalid outbound probe counters");
+        }
+        return Map.of("state", state, "eligible", eligible, "checkedAt", checkedAt,
+                "failures", failures, "successes", successes,
+                "failureThreshold", failureThreshold, "recoveryThreshold", recoveryThreshold,
+                "intervalSeconds", healthNumber(health, "intervalSeconds", 1, 3600),
+                "timeoutSeconds", healthNumber(health, "timeoutSeconds", 1, 60));
+    }
+
+    private long healthNumber(JSONObject health, String key, long min, long max) {
+        Object value = health.get(key);
+        if (!(value instanceof Integer) && !(value instanceof Long)) {
+            throw new IllegalArgumentException("invalid outbound probe field: " + key);
+        }
+        long number = ((Number) value).longValue();
+        if (number < min || number > max) {
+            throw new IllegalArgumentException("invalid outbound probe field: " + key);
+        }
+        return number;
     }
 }

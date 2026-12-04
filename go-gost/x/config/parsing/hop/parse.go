@@ -7,6 +7,7 @@ import (
 	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/hop"
 	"github.com/go-gost/core/logger"
+	"github.com/go-gost/core/selector"
 	xbypass "github.com/go-gost/x/bypass"
 	"github.com/go-gost/x/config"
 	"github.com/go-gost/x/config/parsing"
@@ -22,6 +23,10 @@ import (
 )
 
 func ParseHop(cfg *config.HopConfig, log logger.Logger) (hop.Hop, error) {
+	return ParseHopWithSelector(cfg, log, nil)
+}
+
+func ParseHopWithSelector(cfg *config.HopConfig, log logger.Logger, sel selector.Selector[*chain.Node]) (hop.Hop, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -106,7 +111,9 @@ func ParseHop(cfg *config.HopConfig, log logger.Logger) (hop.Hop, error) {
 		}
 	}
 
-	sel := selector_parser.ParseNodeSelector(cfg.Selector)
+	if sel == nil {
+		sel = selector_parser.ParseNodeSelector(cfg.Selector)
+	}
 	if sel == nil {
 		sel = selector_parser.DefaultNodeSelector()
 	}

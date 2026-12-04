@@ -37,25 +37,36 @@ func ParseNodeSelector(cfg *config.SelectorConfig) selector.Selector[*chain.Node
 		return nil
 	}
 
-	var strategy selector.Strategy[*chain.Node]
-	switch cfg.Strategy {
-	case "round", "rr":
-		strategy = xs.RoundRobinStrategy[*chain.Node]()
-	case "random", "rand":
-		strategy = xs.RandomStrategy[*chain.Node]()
-	case "fifo", "ha":
-		strategy = xs.FIFOStrategy[*chain.Node]()
-	case "hash":
-		strategy = xs.HashStrategy[*chain.Node]()
-	default:
-		strategy = xs.RoundRobinStrategy[*chain.Node]()
-	}
-
 	return xs.NewSelector(
-		strategy,
+		nodeStrategy(cfg.Strategy),
 		xs.FailFilter[*chain.Node](cfg.MaxFails, cfg.FailTimeout),
 		xs.BackupFilter[*chain.Node](),
 	)
+}
+
+// ProbedNodeSelector keeps the existing strategy and backup order. The caller
+// applies active health exclusions before selecting a node.
+func ProbedNodeSelector(cfg *config.SelectorConfig) selector.Selector[*chain.Node] {
+	strategy := "round"
+	if cfg != nil {
+		strategy = cfg.Strategy
+	}
+	return xs.NewSelector(nodeStrategy(strategy), xs.BackupFilter[*chain.Node]())
+}
+
+func nodeStrategy(strategy string) selector.Strategy[*chain.Node] {
+	switch strategy {
+	case "round", "rr":
+		return xs.RoundRobinStrategy[*chain.Node]()
+	case "random", "rand":
+		return xs.RandomStrategy[*chain.Node]()
+	case "fifo", "ha":
+		return xs.FIFOStrategy[*chain.Node]()
+	case "hash":
+		return xs.HashStrategy[*chain.Node]()
+	default:
+		return xs.RoundRobinStrategy[*chain.Node]()
+	}
 }
 
 func DefaultNodeSelector() selector.Selector[*chain.Node] {

@@ -70,6 +70,17 @@ export interface NodeOutboundRoute {
   downloadBytes: string;
   active: number;
   lastDial: number;
+  health?: {
+    state: 'checking' | 'stale' | 'degraded' | 'healthy' | 'recovering' | 'unhealthy';
+    eligible: boolean;
+    checkedAt: number;
+    failures: number;
+    successes: number;
+    failureThreshold: number;
+    recoveryThreshold: number;
+    intervalSeconds: number;
+    timeoutSeconds: number;
+  };
 }
 
 export interface NodeOutboundPage {

@@ -87,7 +87,7 @@ func worker(id int, args []string, ctx *context.Context, ret *int) {
 var printVersion bool
 var printPanelAgentVersion bool
 
-const panelAgentVersion = "1.4.17-enhanced"
+const panelAgentVersion = "1.4.18-enhanced"
 
 func init() {
 	flag.Var(&services, "L", "service list")

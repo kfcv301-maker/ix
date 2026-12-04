@@ -37,7 +37,7 @@ public class NodeAgentConfigService {
     @Resource private ForwardPortReservationService portReservations;
     @Resource private AirportReporterInstaller airportReporterInstaller;
     @Value("${jwt-secret}") private String jwtSecret;
-    @Value("${agent.install.release:1.4.17}") private String agentInstallRelease;
+    @Value("${agent.install.release:1.4.18}") private String agentInstallRelease;
 
     private final Set<Long> queued = ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor sync = new ThreadPoolExecutor(1, 2, 30, TimeUnit.SECONDS,

@@ -6,6 +6,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,27 +50,34 @@ type route struct {
 	download atomic.Uint64
 	active   atomic.Int64
 	lastDial atomic.Int64 // Negative Unix milliseconds represent a failed dial.
+	health   *targetHealth
 }
 
 type Row struct {
-	Service  string `json:"service"`
-	Protocol string `json:"protocol"`
-	Position int    `json:"position"`
-	Address  string `json:"address"`
-	Strategy string `json:"strategy"`
-	Upload   uint64 `json:"uploadBytes,string"`
-	Download uint64 `json:"downloadBytes,string"`
-	Active   int64  `json:"active"`
-	LastDial int64  `json:"lastDial"`
+	Service  string          `json:"service"`
+	Protocol string          `json:"protocol"`
+	Position int             `json:"position"`
+	Address  string          `json:"address"`
+	Strategy string          `json:"strategy"`
+	Upload   uint64          `json:"uploadBytes,string"`
+	Download uint64          `json:"downloadBytes,string"`
+	Active   int64           `json:"active"`
+	LastDial int64           `json:"lastDial"`
+	Health   *HealthSnapshot `json:"health,omitempty"`
 }
 
 type Routes struct {
 	hop.Hop
-	service  string
-	strategy string
-	tcp, udp selectableHop
-	rows     []*route
-	byNode   map[*chain.Node]*route
+	service     string
+	strategy    string
+	tcp, udp    selectableHop
+	rows        []*route
+	byNode      map[*chain.Node]*route
+	probeDial   Dialer
+	healthMu    sync.Mutex
+	probeCancel context.CancelFunc
+	probeDone   chan struct{}
+	closed      bool
 }
 
 func New(service, protocol, strategy string, primary, udp hop.Hop) *Routes {
@@ -128,6 +136,7 @@ func (r *Routes) Row(index int) Row {
 		Service: r.service, Protocol: entry.protocol, Position: entry.position,
 		Address: entry.node.Addr, Strategy: r.strategy, Upload: entry.upload.Load(),
 		Download: entry.download.Load(), Active: entry.active.Load(), LastDial: entry.lastDial.Load(),
+		Health: entry.health.snapshot(time.Now()),
 	}
 }
 
@@ -174,7 +183,7 @@ func Dial(ctx context.Context, h hop.Hop, network string, dial Dialer, opts ...h
 	var lastTarget *chain.Node
 	lastErr := ErrNoTarget
 	for attempt := 0; attempt < limit && ctx.Err() == nil; attempt++ {
-		target := hp.SelectExcept(ctx, excluded, opts...)
+		target := r.selectTarget(ctx, hp, excluded, opts...)
 		if target == nil {
 			break
 		}
@@ -214,7 +223,11 @@ func mark(target *chain.Node, err error) {
 }
 
 func observe(target *chain.Node, entry *route, err error) {
-	mark(target, err)
+	// Active health owns eligibility. Real traffic must not introduce the
+	// legacy ten-minute cooldown or clear a probe-confirmed failure.
+	if entry == nil || entry.health == nil {
+		mark(target, err)
+	}
 	if entry != nil {
 		now := time.Now().UnixMilli()
 		if err != nil {
