@@ -1,6 +1,7 @@
 package com.admin.service.impl;
 
 import com.admin.common.constants.AccountAccess;
+import com.admin.common.constants.ForwardStatus;
 import com.admin.common.dto.ForwardDto;
 import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.NodeDto;
@@ -103,6 +104,40 @@ class CustomerForwardAccessTest {
             assertNotEquals(0, rejected.getCode());
             assertTrue(rejected.getMsg().contains("公网 IP"));
             verify(users).lockById(7L);
+        }
+    }
+
+    @Test void editsCannotUndoAPauseOrAnInProgressLifecycleAction() {
+        ForwardServiceImpl service = spy(new ForwardServiceImpl());
+        UserMapper users = mock(UserMapper.class);
+        ForwardMapper forwards = mock(ForwardMapper.class);
+        ForwardCreationService writes = mock(ForwardCreationService.class);
+        ReflectionTestUtils.setField(service, "userMapper", users);
+        ReflectionTestUtils.setField(service, "baseMapper", forwards);
+        ReflectionTestUtils.setField(service, "forwardCreationService", writes);
+
+        Forward forward = new Forward();
+        forward.setId(15L);
+        forward.setUserId(7);
+        forward.setStatus(ForwardStatus.PAUSED);
+        doReturn(forward).when(service).getById(15L);
+        when(forwards.selectOne(any())).thenReturn(forward);
+        User owner = new User();
+        owner.setStatus(1);
+        when(users.lockById(7L)).thenReturn(owner);
+
+        ForwardUpdateDto update = new ForwardUpdateDto();
+        update.setId(15L);
+        update.setTunnelId(42);
+        update.setRemoteAddr("192.0.2.10:443");
+        try (var jwt = mockStatic(JwtUtil.class)) {
+            jwt.when(JwtUtil::getUserIdFromToken).thenReturn(1);
+            jwt.when(JwtUtil::getRoleIdFromToken).thenReturn(0);
+            jwt.when(JwtUtil::getNameFromToken).thenReturn("admin");
+            assertEquals("该转发已暂停，请先恢复后再编辑", service.updateForward(update).getMsg());
+            forward.setStatus(ForwardStatus.SYNCING);
+            assertEquals("转发正在与节点同步，请等待当前操作完成", service.updateForward(update).getMsg());
+            verifyNoInteractions(writes);
         }
     }
 }

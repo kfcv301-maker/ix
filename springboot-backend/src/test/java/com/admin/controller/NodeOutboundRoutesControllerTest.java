@@ -1,6 +1,7 @@
 package com.admin.controller;
 
 import com.admin.common.aop.RoleAspect;
+import com.admin.common.constants.ForwardStatus;
 import com.admin.common.dto.GostDto;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.WebSocketServer;
@@ -76,9 +77,15 @@ class NodeOutboundRoutesControllerTest {
             mvc.perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content("{\"nodeId\":26}"))
                     .andExpect(jsonPath("$.code").value(0))
                     .andExpect(jsonPath("$.data.routes[0].editable").value(true))
+                    .andExpect(jsonPath("$.data.routes[0].paused").value(false))
                     .andExpect(jsonPath("$.data.routes[0].forwardName").value("本地测试规则"))
                     .andExpect(jsonPath("$.data.routes[0].uploadBytes").value("18446744073709551615"))
                     .andExpect(jsonPath("$.data.routes[0].health").doesNotExist());
+            savedForward.setStatus(ForwardStatus.PAUSED);
+            mvc.perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content("{\"nodeId\":26}"))
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.routes[0].paused").value(true))
+                    .andExpect(jsonPath("$.data.routes[0].editable").value(false));
         }
     }
 

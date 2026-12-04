@@ -22,7 +22,7 @@ const states: Record<string, { label: string; tone: string }> = {
   failed: { label: '安装失败', tone: 'offline' },
   healthy: { label: '在线', tone: '' },
   offline: { label: '离线', tone: 'offline' },
-  report_stale: { label: '离线', tone: 'offline' },
+  report_stale: { label: '上报中断', tone: 'offline' },
   maintenance: { label: '已停用', tone: 'muted' },
   missing: { label: '离线', tone: 'offline' },
 };
@@ -41,12 +41,21 @@ const dnsStates: Record<string, string> = {
 function serverHealth(server: ConfiguredServer) {
   const state = states[server.status] ?? { label: '检查中', tone: 'warn' };
   const probe = server.probe;
+  if (server.status === 'healthy' && probe?.reporting === false) return { label: '等待上报', tone: 'warn' };
   if (server.status !== 'healthy' || !probe?.port || !probe.result) return state;
   if (probe.result === 'reachable') return { label: `TCP ${probe.port} · 可达`, tone: '' };
   return {
     label: `TCP ${probe.port} · ${tcpStates[probe.result] ?? '待确认'}`,
     tone: 'warn',
   };
+}
+
+type PoolDetail = { pool: ConfiguredPool; servers: ConfiguredServer[] };
+type PoolRead = { data?: PoolDetail; error?: string };
+
+function matchingDetail(pool: ConfiguredPool, read?: PoolRead) {
+  const data = read?.data;
+  return data && data.pool.revision >= pool.revision ? data : undefined;
 }
 
 function serverDns(server: ConfiguredServer) {
@@ -62,11 +71,15 @@ const count = (value: number | null | undefined) => value == null ? '—' : numb
 const uptime = (seconds: number) => seconds >= 86400 ? Math.floor(seconds / 86400) + ' 天 ' + Math.floor(seconds % 86400 / 3600) + ' 小时'
   : Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分钟';
 
-function ServerDetails({ server }: { server: ConfiguredServer }) {
+function ServerDetails({ server, open, onOpenChange }: {
+  server: ConfiguredServer;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const probe = server.probe;
   const monitor = server.monitor;
   const quota = server.providerQuota;
-  return <details className="pool-server-details">
+  return <details className="pool-server-details" open={open} onToggle={event => onOpenChange(event.currentTarget.open)}>
     <summary>监控与探测详情</summary>
     <div className="pool-monitor-grid">
       <section>
@@ -122,9 +135,8 @@ export default function ManagedTrafficPoolPage() {
   const admin = JwtUtil.getRoleIdFromToken() === 0;
   const [pools, setPools] = useState<ConfiguredPool[] | null>(null);
   const [selected, setSelected] = useState('');
-  const [detail, setDetail] = useState<{ pool: ConfiguredPool; servers: ConfiguredServer[] } | null>(null);
-  const [summaries, setSummaries] = useState<Record<string, { pool: ConfiguredPool; servers: ConfiguredServer[] }>>({});
-  const [summaryErrors, setSummaryErrors] = useState<Record<string, boolean>>({});
+  const [details, setDetails] = useState<Record<string, PoolRead>>({});
+  const [openMonitoring, setOpenMonitoring] = useState<Set<string>>(() => new Set());
   const [tunnels, setTunnels] = useState<TunnelOption[]>([]);
   const [settings, setSettings] = useState<PoolSettings | null>(null);
   const [servers, setServers] = useState<ServerDialog | null>(null);
@@ -135,7 +147,7 @@ export default function ManagedTrafficPoolPage() {
   const [formError, setFormError] = useState('');
   const nextRow = useRef(1);
   const enrollmentRequest = useRef(0);
-  const detailRequest = useRef(0);
+  const detailRequests = useRef(new Map<string, { promise: Promise<void> }>());
   const listRequest = useRef(0);
 
   const reloadPools = useCallback(async () => {
@@ -143,7 +155,7 @@ export default function ManagedTrafficPoolPage() {
     try {
       const reply = await listConfiguredPools();
       if (request !== listRequest.current) return;
-      if (reply.code !== 0) throw new Error(reply.msg);
+      if (reply.code !== 0 || !Array.isArray(reply.data)) throw new Error(reply.msg || '无法读取流量池');
       setPools(reply.data);
       setSelected(current => reply.data.some(pool => pool.id === current) ? current : '');
       setError('');
@@ -152,29 +164,55 @@ export default function ManagedTrafficPoolPage() {
     }
   }, []);
 
-  const reloadDetail = useCallback(async (id: string) => {
-    const request = ++detailRequest.current;
-    try {
-      const reply = await getConfiguredPool(id);
-      if (request !== detailRequest.current) return;
-      if (reply.code !== 0) throw new Error(reply.msg);
-      setDetail(reply.data);
-      setSummaries(items => ({ ...items, [id]: reply.data }));
-      setSummaryErrors(items => ({ ...items, [id]: false }));
-      setError('');
-    } catch (failure) {
-      if (request === detailRequest.current) setError(failure instanceof Error ? failure.message : '无法读取服务器');
-    }
+  const reloadDetail = useCallback((id: string, afterSave = false) => {
+    const requests = detailRequests.current;
+    const existing = requests.get(id);
+    if (existing && !afterSave) return existing.promise;
+    const request = { promise: Promise.resolve() };
+    requests.set(id, request);
+    request.promise = (async () => {
+      try {
+        const reply = await getConfiguredPool(id);
+        if (requests.get(id) !== request) return;
+        if (reply.code !== 0 || reply.data?.pool?.id !== id || !Array.isArray(reply.data.servers)) {
+          throw new Error(reply.msg || '无法读取服务器');
+        }
+        setDetails(items => {
+          const previous = items[id]?.data;
+          return previous && previous.pool.revision > reply.data.pool.revision
+            ? items : { ...items, [id]: { data: reply.data } };
+        });
+      } catch (failure) {
+        if (requests.get(id) === request) setDetails(items => ({
+          ...items,
+          [id]: { data: items[id]?.data, error: failure instanceof Error ? failure.message : '无法读取服务器' },
+        }));
+      } finally {
+        if (requests.get(id) === request) requests.delete(id);
+      }
+    })();
+    return request.promise;
   }, []);
 
   useEffect(() => {
     if (!admin) return;
-    void reloadPools();
+    let active = true;
+    let timer: number;
+    const requests = detailRequests.current;
+    const refresh = async () => {
+      await reloadPools();
+      if (active) timer = window.setTimeout(refresh, 30000);
+    };
+    void refresh();
     void getTunnelList().then(reply => {
       if (reply.code === 0 && Array.isArray(reply.data)) setTunnels(reply.data);
     }).catch(() => {});
-    const timer = window.setInterval(() => void reloadPools(), 30000);
-    return () => { ++listRequest.current; window.clearInterval(timer); };
+    return () => {
+      active = false;
+      ++listRequest.current;
+      requests.clear();
+      window.clearTimeout(timer);
+    };
   }, [admin, reloadPools]);
 
   // Keep collapsed cards useful without installing another monitor or changing DNS.
@@ -185,21 +223,12 @@ export default function ManagedTrafficPoolPage() {
     let index = 0;
     const refresh = async () => {
       while (active && index < pools.length) {
-        const id = pools[index++].id;
-        try {
-          const reply = await getConfiguredPool(id);
-          if (!active) return;
-          if (reply.code !== 0) throw new Error(reply.msg);
-          setSummaries(items => ({ ...items, [id]: reply.data }));
-          setSummaryErrors(items => ({ ...items, [id]: false }));
-        } catch {
-          if (active) setSummaryErrors(items => ({ ...items, [id]: true }));
-        }
+        await reloadDetail(pools[index++].id);
       }
     };
     void Promise.all(Array.from({ length: Math.min(3, pools.length) }, refresh));
     return () => { active = false; };
-  }, [admin, pools]);
+  }, [admin, pools, reloadDetail]);
 
   useEffect(() => {
     if (!admin || !selected) return;
@@ -210,12 +239,14 @@ export default function ManagedTrafficPoolPage() {
       if (active) timer = window.setTimeout(refresh, 5000);
     };
     void refresh();
-    return () => { active = false; ++detailRequest.current; window.clearTimeout(timer); };
+    return () => { active = false; window.clearTimeout(timer); };
   }, [admin, selected, reloadDetail]);
 
-  const current = detail?.pool.id === selected ? detail : null;
-  const pool = current?.pool ?? pools?.find(item => item.id === selected);
-  const settingsPool = pool?.id === settings?.id ? pool : pools?.find(item => item.id === settings?.id);
+  const listed = pools?.find(item => item.id === selected);
+  const current = listed ? matchingDetail(listed, details[selected]) : undefined;
+  const pool = current?.pool ?? listed;
+  const listedSettings = pools?.find(item => item.id === settings?.id);
+  const settingsPool = listedSettings ? matchingDetail(listedSettings, details[listedSettings.id])?.pool ?? listedSettings : undefined;
   const assigned = new Set(pools?.map(item => item.tunnelId));
   const candidateDomain = settings?.domain.trim().toLowerCase().replace(/\.$/, '');
   const candidates = tunnels.filter(tunnel => tunnel.type === 1 && tunnel.status === 1 && tunnel.ownerUserId == null
@@ -261,7 +292,7 @@ export default function ManagedTrafficPoolPage() {
       setEnrollment(reply.data);
       toast.success(rotateKey ? '安装密钥已重置' : '接入设置已保存');
       void reloadPools();
-      void reloadDetail(installPool.id);
+      void reloadDetail(installPool.id, true);
     } catch (failure) {
       setFormError(failure instanceof Error ? failure.message : '无法保存接入设置');
     } finally {
@@ -298,12 +329,13 @@ export default function ManagedTrafficPoolPage() {
         zoneId: settings.zoneId.trim(), token: settings.token.trim() });
       if (reply.code !== 0) throw new Error(reply.msg || '保存流量池失败');
       const saved = reply.data;
-      setPools(items => [...(items ?? []).filter(item => item.id !== saved.id), saved]);
+      setPools(items => items?.some(item => item.id === saved.id)
+        ? items.map(item => item.id === saved.id ? saved : item) : [...(items ?? []), saved]);
       setSelected(saved.id);
       setSettings(null);
       toast.success(settings.id ? '流量池设置已保存' : '流量池已创建');
       if (!settings.id) void openInstall(saved);
-      if (selected === saved.id) void reloadDetail(saved.id);
+      void reloadDetail(saved.id, true);
       void reloadPools();
     } catch (failure) {
       setFormError(failure instanceof Error ? failure.message : '保存流量池失败');
@@ -324,7 +356,7 @@ export default function ManagedTrafficPoolPage() {
         if (reply.code !== 0) throw new Error(reply.msg || '更新 IP 失败');
         setServers(null);
         toast.success('已更新绑定 IP，解析会自动同步');
-        if (selected === servers.pool.id) void reloadDetail(servers.pool.id);
+        void reloadDetail(servers.pool.id, true);
         return;
       }
       const reply = await enrollPoolServers(servers.pool.id, servers.rows.map(row => ({
@@ -341,7 +373,7 @@ export default function ManagedTrafficPoolPage() {
       const accepted = servers.rows.length - pending.length;
       if (accepted) toast.success(accepted + ' 台服务器已提交安装');
       setServers(pending.length ? { ...servers, rows: pending } : null);
-      if (selected === servers.pool.id) void reloadDetail(servers.pool.id);
+      void reloadDetail(servers.pool.id, true);
     } catch (failure) {
       setFormError(failure instanceof Error ? failure.message : '提交安装失败');
     } finally {
@@ -351,24 +383,22 @@ export default function ManagedTrafficPoolPage() {
 
   if (!admin) return <div className="pool-page"><h1>无权访问</h1></div>;
   const rows = current?.servers ?? [];
-  const online = rows.filter(server => server.probe?.reporting).length;
-  const published = rows.filter(server => server.published === true);
+  const currentError = details[selected]?.error;
+  const currentSummary = summarizePool(current?.servers, pool?.dnsStatus ?? '');
   const isServing = (server: ConfiguredServer) => server.published === true
     && server.status === 'healthy' && server.probe?.reporting === true;
-  const serving = published.filter(isServing);
+  const serving = rows.filter(isServing);
   const freshQuota = (server: ConfiguredServer) => server.providerQuota && !server.providerQuotaStale
     ? server.providerQuota : null;
   const eligibleQuota = serving.flatMap(server => {
     const quota = freshQuota(server);
     return quota?.running === true ? [quota] : [];
   });
-  const unknownQuota = serving.filter(server => freshQuota(server)?.running == null).length;
   const previousAddressCount = rows.filter(server => server.previousAddressPublished).length;
   const pendingQuota = rows.filter(server => !isServing(server)).reduce((sum, server) => {
     const quota = freshQuota(server);
     return quota?.running === true ? sum + quota.remainingBytes : sum;
   }, 0);
-  const available = eligibleQuota.reduce((total, quota) => total + quota.remainingBytes, 0);
 
   return <div className="pool-page pool-setup">
     <header className="pool-hero">
@@ -387,10 +417,11 @@ export default function ManagedTrafficPoolPage() {
     {!!pools?.length && <div className="pool-tile-grid" aria-label="流量池列表">
       {pools.map(item => {
         const expanded = selected === item.id;
-        const snapshot = expanded && current ? current : summaries[item.id];
+        const read = details[item.id];
+        const snapshot = matchingDetail(item, read);
         const tilePool = snapshot?.pool ?? item;
         const summary = summarizePool(snapshot?.servers, tilePool.dnsStatus);
-        const failed = Boolean(summaryErrors[item.id] && !(expanded && current));
+        const failed = Boolean(read?.error);
         const problemCount = snapshot?.servers.filter(server => serverHealth(server).tone === 'offline').length ?? 0;
         const detailId = 'pool-machines-' + item.id;
         return <article className={'pool-tile' + (expanded ? ' is-expanded' : '')} key={item.id}>
@@ -404,7 +435,7 @@ export default function ManagedTrafficPoolPage() {
             </span>
           </div>
           <dl className="pool-tile-metrics">
-            <div><dt>可用入口</dt><dd>{snapshot && !failed ? summary.serving : '—'}<small> / {snapshot ? summary.total : '—'} 台</small></dd></div>
+            <div><dt>可用入口</dt><dd>{failed ? '—' : summary.serving ?? '—'}<small> / {snapshot ? summary.total : '—'} 台</small></dd></div>
             <div><dt>已核实可用余量</dt><dd>{!failed && summary.availableBytes != null ? number.format(summary.availableBytes / GB) : '—'}<small> GB</small></dd></div>
           </dl>
           <div className="pool-machine-rail" aria-label={tilePool.name + '入口状态'}>
@@ -416,7 +447,7 @@ export default function ManagedTrafficPoolPage() {
               : <span className="pool-muted">{snapshot ? '还没有挂载服务器' : failed ? '摘要暂时无法读取' : '正在读取服务器摘要…'}</span>}
           </div>
           <p className="pool-tile-caption">{failed ? '摘要刷新失败，展开后重试' : snapshot
-            ? <>{summary.online} 台上报正常 · {summary.published} 台已加入解析
+            ? <>{summary.online} 台上报正常 · {summary.published == null ? '解析数量待核实' : `${summary.published} 台已加入解析`}
               {problemCount > 0 && <span className="pool-health-warning"> · {problemCount} 台异常</span>}
               {summary.unknownQuota > 0 && ` · ${summary.unknownQuota} 台余量待核实`}</>
             : '服务器与云商余量读取中'}</p>
@@ -433,8 +464,8 @@ export default function ManagedTrafficPoolPage() {
               : '在首台服务器安装后创建'}</span></div>
       <section className="pool-expanded-body" aria-label={pool.name + '服务器列表'}>
         <div className="pool-card-head">
-          <div><h2>服务器</h2>{current && <p className="pool-muted">{online} 台在线 / 共 {rows.length} 台
-            {pool.dnsStatus === 'synced' && (' · ' + published.length + ' 台已加入解析')}</p>}</div>
+          <div><h2>服务器</h2>{current && <p className="pool-muted">{currentSummary.online} 台在线 / 共 {rows.length} 台
+            {currentSummary.published !== null && (' · ' + currentSummary.published + ' 台已加入解析')}</p>}</div>
           <div className="pool-row-actions">
             <Button size="sm" variant="light" onPress={() => pool.hasToken && pool.domain ? openServers(pool) : openSettings(pool)}>
               SSH 添加
@@ -444,16 +475,19 @@ export default function ManagedTrafficPoolPage() {
             </Button>
           </div>
         </div>
-        {current && <div className="pool-quota-summary" aria-label="流量池余量">
-          <div>可用入口云商余量 <strong>{pool.dnsStatus === 'synced' && (eligibleQuota.length > 0 || unknownQuota === 0) ? gb(available) : '待核实'}</strong>
-            <span className="pool-muted"> · {pool.dnsStatus === 'synced'
+        {currentError && <div className="pool-alert" role="status">{currentError}{current && ' · 下方是上次读取的结果'}
+          <Button size="sm" variant="light" onPress={() => void reloadDetail(pool.id)}>重试读取</Button>
+        </div>}
+        {current && !currentError && <div className="pool-quota-summary" aria-label="流量池余量">
+          <div>可用入口云商余量 <strong>{currentSummary.availableBytes != null ? gb(currentSummary.availableBytes) : '待核实'}</strong>
+            <span className="pool-muted"> · {currentSummary.published !== null
               ? eligibleQuota.filter(quota => !quota.exhausted).length + ' 台有已核实余量'
-                + (unknownQuota ? '，另有 ' + unknownQuota + ' 台额度待核实' : '')
+                + (currentSummary.unknownQuota ? '，另有 ' + currentSummary.unknownQuota + ' 台额度待核实' : '')
               : '等待解析确认'}</span></div>
           {pendingQuota > 0 && <div className="pool-muted">其余机器已核实云商余量 {gb(pendingQuota)}</div>}
           {previousAddressCount > 0 && <div className="pool-muted">{previousAddressCount} 台机器仍有旧地址在解析</div>}
         </div>}
-        {!current && <p className="pool-muted">正在加载服务器…</p>}
+        {!current && !currentError && <p className="pool-muted">正在加载服务器…</p>}
         {current && rows.length === 0 && <p className="pool-muted pool-empty">复制本池安装命令，在需要挂载的服务器上用 root 执行。</p>}
         {current && pool.tunnelId && pool.probePort === 0 && rows.some(row => row.status !== 'installing' && row.status !== 'failed') &&
           <p className="pool-alert">请先为这条隧道 <Link className="text-primary underline" to={newForwardPath(pool.tunnelId)}>新建转发</Link>，端口检测通过后会自动加入解析。</p>}
@@ -461,6 +495,7 @@ export default function ManagedTrafficPoolPage() {
           const health = serverHealth(server);
           const dns = serverDns(server);
           const quota = server.providerQuota;
+          const monitoringKey = `${pool.id}:${server.id}`;
           return <article className="pool-server-record pool-machine-card" key={server.id}><div className="pool-node pool-managed-node">
             <div className="min-w-0">
               {server.name && server.name !== '池节点 ' + server.ip && <strong className="block break-all">{server.name}</strong>}
@@ -479,7 +514,15 @@ export default function ManagedTrafficPoolPage() {
                 onPress={() => openServers(pool, server, server.status === 'failed' ? 'retry' : 'address')}>
                 {server.status === 'failed' ? '重试' : '更换 IP'}</Button>}
             </div>
-          </div><ServerDetails server={server}/></article>;
+          </div><ServerDetails server={server} open={openMonitoring.has(monitoringKey)} onOpenChange={open => {
+            setOpenMonitoring(previous => {
+              if (previous.has(monitoringKey) === open) return previous;
+              const next = new Set(previous);
+              if (open) next.add(monitoringKey);
+              else next.delete(monitoringKey);
+              return next;
+            });
+          }}/></article>;
         })}</div>
       </section>
           </div>}

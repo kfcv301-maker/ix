@@ -9,6 +9,7 @@ interface SummaryServer {
 
 export function summarizePool(servers: SummaryServer[] | undefined, dnsStatus: string) {
   const rows = servers ?? [];
+  const dnsKnown = servers !== undefined && dnsStatus === 'synced' && rows.every(server => server.published !== null);
   const serving = rows.filter(server => server.published === true && server.status === 'healthy' && server.probe?.reporting === true);
   const freshQuota = (server: SummaryServer) => server.providerQuota && !server.providerQuotaStale ? server.providerQuota : null;
   const known = serving.flatMap(server => {
@@ -19,10 +20,10 @@ export function summarizePool(servers: SummaryServer[] | undefined, dnsStatus: s
   return {
     total: rows.length,
     online: rows.filter(server => server.probe?.reporting === true).length,
-    published: rows.filter(server => server.published === true).length,
-    serving: serving.length,
-    unknownQuota,
-    availableBytes: servers && dnsStatus === 'synced' && (known.length > 0 || unknownQuota === 0)
+    published: dnsKnown ? rows.filter(server => server.published === true).length : null,
+    serving: dnsKnown ? serving.length : null,
+    unknownQuota: dnsKnown ? unknownQuota : 0,
+    availableBytes: dnsKnown && (known.length > 0 || unknownQuota === 0)
       ? known.reduce((total, quota) => total + quota.remainingBytes, 0) : null,
   };
 }

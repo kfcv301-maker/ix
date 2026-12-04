@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
@@ -58,7 +58,7 @@ import { parseProxyProtocol, proxyProtocolLabel, proxyProtocolDiagnosisNotice, P
 import { createForwardExport, parseForwardImport, parseForwardInterface, selectForwardExportRecords, type ForwardExportScope } from '@/utils/forward-export';
 import { createForwardRequestCache } from '@/utils/forward-create-request';
 import {
-  bulkForwardFieldLabels, planBulkForwardUpdates, executeBulkForwardUpdates,
+  bulkForwardFieldLabels, normalizeBulkTargetAddresses, planBulkForwardUpdates, executeBulkForwardUpdates,
   type BulkForwardField, type BulkForwardPatch, type BulkForwardPlanEntry, type BulkForwardResult,
 } from "@/utils/forward-bulk";
 
@@ -93,6 +93,43 @@ interface Forward {
   syncError?: string;
   syncCompleted?: number;
   syncTotal?: number;
+}
+
+function SortableForwardCard({ forward, disabled, renderCard, nudge }: {
+  forward: Forward;
+  disabled: boolean;
+  renderCard: (forward: Forward, dragHandle?: ReactNode) => ReactNode;
+  nudge: (id: number, direction: number) => void;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: forward.id, disabled });
+  const style = {
+    transform: transform ? CSS.Transform.toString(transform) : undefined,
+    transition: transition || undefined,
+    opacity: isDragging ? 0.5 : 1,
+  };
+  return <div ref={setNodeRef} style={style}>
+    {renderCard(forward, !disabled && <button
+      {...attributes}
+      {...listeners}
+      ref={setActivatorNodeRef}
+      type="button"
+      aria-label={`排序规则 ${forward.name}`}
+      aria-keyshortcuts="ArrowUp ArrowDown"
+      title="拖拽或按上下方向键排序"
+      className="cursor-grab active:cursor-grabbing rounded-md p-2 text-default-500 hover:bg-default-100 focus-visible:outline-2 focus-visible:outline-primary touch-none"
+      onKeyDown={event => {
+        if (!isDragging && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          event.preventDefault();
+          nudge(forward.id, event.key === 'ArrowUp' ? -1 : 1);
+        } else {
+          listeners?.onKeyDown?.(event);
+        }
+      }}
+    >
+      <ConsoleIcon name="more" size={16} className="rotate-90"/>
+    </button>)}
+  </div>;
 }
 
 interface Tunnel {
@@ -189,20 +226,6 @@ export default function ForwardPage() {
   const fullReadSequence = useRef(0);
   const activeFullRead = useRef(false);
   
-  // 检测是否为移动端
-  const [isMobile, setIsMobile] = useState(false);
-  
-  useEffect(() => {
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth < 768);
-    };
-    
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    
-    return () => window.removeEventListener('resize', checkMobile);
-  }, []);
-  
   // 管理员通常需要平铺浏览；普通用户默认按隧道浏览，方便从具体隧道发起一键 PING。
   const [viewMode, setViewMode] = useState<'grouped' | 'direct'>(() => {
     try {
@@ -243,6 +266,7 @@ export default function ForwardPage() {
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const submitBusyRef = useRef(false);
+  const reorderPending = useRef(false);
   const createRequests = useRef(createForwardRequestCache());
   const importRequests = useRef(createForwardRequestCache());
   const importBusyRef = useRef(false);
@@ -652,8 +676,9 @@ export default function ForwardPage() {
   };
 
   // 表单验证
-  const validateForm = (): boolean => {
+  const validateForm = (): string | null => {
     const newErrors: {[key: string]: string} = {};
+    let targets = '';
     
     if (!form.name.trim()) {
       newErrors.name = '请输入转发名称';
@@ -665,24 +690,12 @@ export default function ForwardPage() {
       newErrors.tunnelId = '请选择关联隧道';
     }
     
-    if (!form.remoteAddr.trim()) {
-      newErrors.remoteAddr = '请输入远程地址';
-    } else {
-      // 验证地址格式
-      const addresses = form.remoteAddr.split('\n').map(addr => addr.trim()).filter(addr => addr);
-      const ipv4Pattern = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?):\d+$/;
-      const ipv6FullPattern = /^\[((([0-9a-fA-F]{1,4}:){7}([0-9a-fA-F]{1,4}|:))|(([0-9a-fA-F]{1,4}:){6}(:[0-9a-fA-F]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){5}(((:[0-9a-fA-F]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){4}(((:[0-9a-fA-F]{1,4}){1,3})|((:[0-9a-fA-F]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){3}(((:[0-9a-fA-F]{1,4}){1,4})|((:[0-9a-fA-F]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){2}(((:[0-9a-fA-F]{1,4}){1,5})|((:[0-9a-fA-F]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){1}(((:[0-9a-fA-F]{1,4}){1,6})|((:[0-9a-fA-F]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9a-fA-F]{1,4}){1,7})|((:[0-9a-fA-F]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))\]:\d+$/;
-      const domainPattern = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*:\d+$/;
-      
-      for (let i = 0; i < addresses.length; i++) {
-        const addr = addresses[i];
-        if (!ipv4Pattern.test(addr) && !ipv6FullPattern.test(addr) && !domainPattern.test(addr)) {
-          newErrors.remoteAddr = `第${i + 1}行地址格式错误`;
-          break;
-        }
-      }
+    try {
+      targets = normalizeBulkTargetAddresses(form.remoteAddr);
+    } catch (failure) {
+      newErrors.remoteAddr = failure instanceof Error ? failure.message : '目标地址格式错误';
     }
-    
+
     if (form.inPort !== null && (form.inPort < 1 || form.inPort > 65535)) {
       newErrors.inPort = '端口号必须在1-65535之间';
     }
@@ -694,7 +707,7 @@ export default function ForwardPage() {
     }
     
     setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    return Object.keys(newErrors).length === 0 ? targets : null;
   };
 
   // 新增转发
@@ -721,6 +734,10 @@ export default function ForwardPage() {
 
   // 编辑转发
   const handleEdit = (forward: Forward) => {
+    if (forward.status === 0) {
+      toast.error('该转发已暂停，请先恢复后再编辑');
+      return;
+    }
     // API payloads may encode IDs as either numbers or strings. Normalize the
     // selected key so HeroUI can find the matching SelectItem reliably.
     const tunnelId = Number(forward.tunnelId);
@@ -834,16 +851,11 @@ export default function ForwardPage() {
   // 提交表单
   const handleSubmit = async () => {
     if (submitBusyRef.current) return;
-    if (!validateForm()) return;
+    const processedRemoteAddr = validateForm();
+    if (!processedRemoteAddr) return;
     submitBusyRef.current = true;
     setSubmitLoading(true);
     try {
-      const processedRemoteAddr = form.remoteAddr
-        .split('\n')
-        .map(addr => addr.trim())
-        .filter(addr => addr)
-        .join(',');
-
       const addressCount = processedRemoteAddr.split(',').length;
       
       let res;
@@ -1228,35 +1240,19 @@ export default function ForwardPage() {
           .filter(forward => forward.tunnelId === selectedTunnelForImport)
           .map(forward => `${forward.name.trim().toLowerCase()}\u0000${normalizeRemoteAddress(forward.remoteAddr)}`)
       );
-      const isValidTargetAddress = (value: string) => {
-        const address = value.trim();
-        let host = '';
-        let rawPort = '';
-        if (address.startsWith('[')) {
-          const close = address.indexOf(']');
-          if (close <= 1 || address.charAt(close + 1) !== ':') return false;
-          host = address.slice(1, close);
-          rawPort = address.slice(close + 2);
-        } else {
-          const separator = address.lastIndexOf(':');
-          if (separator <= 0) return false;
-          host = address.slice(0, separator);
-          rawPort = address.slice(separator + 1);
-        }
-        const port = Number(rawPort);
-        return Boolean(host.trim()) && /^\d+$/.test(rawPort) && Number.isInteger(port) && port >= 1 && port <= 65535;
-      };
-
       for (const item of items) {
         const line = item.line;
         const name = typeof item.name === 'string' ? item.name.trim() : '';
-        const remoteAddr = typeof item.remoteAddr === 'string' ? item.remoteAddr.trim() : '';
-        if (!name || !remoteAddr) {
+        const rawTargets = typeof item.remoteAddr === 'string' ? item.remoteAddr.trim() : '';
+        if (!name || !rawTargets) {
           results.push({ line, success: false, message: '目标地址和转发名称不能为空' });
           continue;
         }
-        if (!remoteAddr.split(',').every(address => isValidTargetAddress(address))) {
-          results.push({ line, success: false, message: '目标地址格式错误；支持域名/IPv4:端口及 [IPv6]:端口，多个地址用逗号分隔' });
+        let remoteAddr: string;
+        try {
+          remoteAddr = normalizeBulkTargetAddresses(rawTargets);
+        } catch (failure) {
+          results.push({ line, success: false, message: failure instanceof Error ? failure.message : '目标地址格式错误' });
           continue;
         }
 
@@ -1348,64 +1344,43 @@ export default function ForwardPage() {
   // 获取地址数量
   const getAddressCount = (addressString: string): number => {
     if (!addressString) return 0;
-    const addresses = addressString.split('\n').map(addr => addr.trim()).filter(addr => addr);
-    return addresses.length;
+    return addressString.split(/[\n,]/).filter(address => address.trim()).length;
   };
 
-  // 处理拖拽结束
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-    
-    if (!active || !over || active.id === over.id) return;
-    
-    // 确保 forwardOrder 存在且有效
-    if (!forwardOrder || forwardOrder.length === 0) return;
-    
-    const activeId = Number(active.id);
-    const overId = Number(over.id);
-    
-    // 检查 ID 是否有效
-    if (isNaN(activeId) || isNaN(overId)) return;
-    
-    const oldIndex = forwardOrder.indexOf(activeId);
-    const newIndex = forwardOrder.indexOf(overId);
-    
-    if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
-      const newOrder = arrayMove(forwardOrder, oldIndex, newIndex);
-      setForwardOrder(newOrder);
-      
-      // 保存到localStorage
-      try {
-        localStorage.setItem('forward-order', JSON.stringify(newOrder));
-      } catch (error) {
-        console.warn('无法保存排序到localStorage:', error);
-      }
-      
-      // 持久化到数据库
-      try {
-        const forwardsToUpdate = newOrder.map((id, index) => ({
-          id,
-          inx: index
-        }));
-        
-        const response = await updateForwardOrder({ forwards: forwardsToUpdate });
-        if (response.code === 0) {
-          // 更新本地数据中的 inx 字段
-          setForwards(prev => prev.map(forward => {
-            const updatedForward = forwardsToUpdate.find(f => f.id === forward.id);
-            if (updatedForward) {
-              return { ...forward, inx: updatedForward.inx };
-            }
-            return forward;
-          }));
-        } else {
-          toast.error('保存排序失败：' + (response.msg || '未知错误'));
-        }
-      } catch (error) {
-        console.error('保存排序到数据库失败:', error);
-        toast.error('保存排序失败，请重试');
-      }
+  const reorderForward = async (id: number, overId: number) => {
+    if (reorderPending.current || forwardSearch || tunnelFilter !== 'all' || statusFilter !== 'all') return;
+    const order = getSortedForwards(false).map(forward => forward.id);
+    const from = order.indexOf(id);
+    const to = order.indexOf(overId);
+    if (from < 0 || to < 0 || from === to) return;
+
+    const next = arrayMove(order, from, to);
+    const forwardsToUpdate = next.map((id, inx) => ({ id, inx }));
+    reorderPending.current = true;
+    try {
+      const response = await updateForwardOrder({ forwards: forwardsToUpdate });
+      if (response.code !== 0) throw new Error(response.msg || '保存排序失败');
+      const positions = new Map(forwardsToUpdate.map(({ id, inx }) => [id, inx]));
+      setForwards(previous => previous.map(forward => positions.has(forward.id)
+        ? { ...forward, inx: positions.get(forward.id) } : forward));
+      setForwardOrder(next);
+      try { localStorage.setItem('forward-order', JSON.stringify(next)); } catch { /* persistence is optional */ }
+    } catch (failure) {
+      toast.error(failure instanceof Error ? failure.message : '保存排序失败，请重试');
+    } finally {
+      reorderPending.current = false;
     }
+  };
+
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over) void reorderForward(Number(active.id), Number(over.id));
+  };
+
+  const nudgeForward = (id: number, direction: number) => {
+    const sorted = getSortedForwards(false);
+    const index = sorted.findIndex(forward => forward.id === id);
+    const neighbor = index < 0 ? undefined : sorted[index + direction];
+    if (neighbor) void reorderForward(id, neighbor.id);
   };
 
   // 传感器配置 - 使用默认配置避免错误
@@ -1467,37 +1442,8 @@ export default function ForwardPage() {
     return sortedForwards;
   };
 
-  // 可拖拽的转发卡片组件
-  const SortableForwardCard = ({ forward }: { forward: Forward }) => {
-    // 确保 forward 对象有效
-    if (!forward || !forward.id) {
-      return null;
-    }
-
-    const {
-      attributes,
-      listeners,
-      setNodeRef,
-      transform,
-      transition,
-      isDragging,
-    } = useSortable({ id: forward.id, disabled: Boolean(forwardSearch || tunnelFilter !== 'all' || statusFilter !== 'all') });
-
-    const style = {
-      transform: transform ? CSS.Transform.toString(transform) : undefined,
-      transition: transition || undefined,
-      opacity: isDragging ? 0.5 : 1,
-    };
-
-    return (
-      <div ref={setNodeRef} style={style} {...attributes}>
-        {renderForwardCard(forward, listeners)}
-      </div>
-    );
-  };
-
   // 渲染转发卡片
-  const renderForwardCard = (forward: Forward, listeners?: any) => {
+  const renderForwardCard = (forward: Forward, dragHandle?: ReactNode) => {
     const statusDisplay = forwardStatusDisplay(
       forward.status, forward.syncError,
       forward.syncOperation === 'retarget' && forward.syncTotal != null
@@ -1534,24 +1480,10 @@ export default function ForwardPage() {
               <p className="text-xs text-default-500 truncate">{forward.tunnelName}</p>
             </div>
             <div className="flex items-center gap-1.5 ml-2">
-              {viewMode === 'direct' && (
-                <div 
-                  className={`cursor-grab active:cursor-grabbing p-2 text-default-400 hover:text-default-600 transition-colors touch-manipulation ${
-                    isMobile 
-                      ? 'opacity-100' // 移动端始终显示
-                      : 'opacity-0 group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100'
-                  }`}
-                  {...listeners}
-                  title={isMobile ? "长按拖拽排序" : "拖拽排序"}
-                  style={{ touchAction: 'none' }}
-                >
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                    <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
-                  </svg>
-                </div>
-              )}
+              {dragHandle}
               <Switch
                 size="sm"
+                aria-label={`${forward.serviceRunning ? '暂停' : '恢复'}规则 ${forward.name}`}
                 isSelected={forward.serviceRunning}
                 onValueChange={() => handleServiceToggle(forward)}
                 isDisabled={bulkApplying || (forward.status !== 1 && forward.status !== 0) || operatingForwardIds.has(forward.id)}
@@ -1577,49 +1509,52 @@ export default function ForwardPage() {
             )}
             {/* 地址信息 */}
             <div className="space-y-1">
-              <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
+              <button type="button"
+                aria-label={`${hasMultipleAddresses(entryAddress) ? '查看' : '复制'} ${forward.name} 的入口地址`}
+                disabled={!entryAddress}
+                className={`block w-full text-left cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
                   hasMultipleAddresses(entryAddress) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
                 }`}
                 onClick={() => showAddressModal(entryAddress, forward.inPort, '入口端口')}
                 title={formatInAddress(entryAddress, forward.inPort)}
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="text-xs font-medium text-default-600 flex-shrink-0">入口:</span>
                     <code className="text-xs font-mono text-foreground truncate min-w-0">
                       {formatInAddress(entryAddress, forward.inPort) || UNASSIGNED_ENTRY_ADDRESS}
                     </code>
-                  </div>
+                  </span>
                   {hasMultipleAddresses(entryAddress) && (
                     <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                     </svg>
                   )}
-                </div>
-              </div>
+                </span>
+              </button>
               
-              <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
+              <button type="button"
+                aria-label={`${hasMultipleAddresses(forward.remoteAddr) ? '查看' : '复制'} ${forward.name} 的目标地址`}
+                className={`block w-full text-left cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
                   hasMultipleAddresses(forward.remoteAddr) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
                 }`}
                 onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}
                 title={formatRemoteAddress(forward.remoteAddr)}
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="text-xs font-medium text-default-600 flex-shrink-0">目标:</span>
                     <code className="text-xs font-mono text-foreground truncate min-w-0">
                       {formatRemoteAddress(forward.remoteAddr)}
                     </code>
-                  </div>
+                  </span>
                   {hasMultipleAddresses(forward.remoteAddr) && (
                     <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                     </svg>
                   )}
-                </div>
-              </div>
+                </span>
+              </button>
             </div>
 
             <div className="flex flex-wrap gap-1.5 border-t border-divider pt-2">
@@ -2026,7 +1961,9 @@ export default function ForwardPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
                     {getSortedForwards().map((forward) => (
                       forward && forward.id ? (
-                        <SortableForwardCard key={forward.id} forward={forward} />
+                        <SortableForwardCard key={forward.id} forward={forward}
+                          disabled={Boolean(forwardSearch || tunnelFilter !== 'all' || statusFilter !== 'all')}
+                          renderCard={renderForwardCard} nudge={nudgeForward}/>
                       ) : null
                     ))}
                   </div>
@@ -2279,7 +2216,8 @@ export default function ForwardPage() {
                       description={
                         selectedVpsHost
                           ? `已关联 ${selectedVpsHost.name}：填写该 VPS 上实际服务的 IP/域名和端口；支持多个地址（每行一个）。`
-                          : customer ? '支持公网 IPv4:端口 或 [IPv6]:端口。' : '格式为 IP:端口 或 域名:端口，IPv6 地址请加方括号。'
+                          : customer ? '支持公网 IPv4:端口 或 [IPv6]:端口，多个目标用换行或逗号分隔。'
+                            : '填写 IP:端口 或 域名:端口，多个目标用换行或逗号分隔。IPv6 地址请加方括号。'
                       }
                       minRows={3}
                       maxRows={6}
@@ -2320,23 +2258,18 @@ export default function ForwardPage() {
                         size="sm"
                       >发送 Proxy Protocol</Switch>
                       <p className="text-xs text-default-500">{PROXY_PROTOCOL_DESCRIPTION}</p>
-                      {form.proxyProtocol !== 0 && (
-                        <Select
-                          label="Proxy Protocol 版本"
-                          selectedKeys={[String(form.proxyProtocol)]}
-                          disallowEmptySelection
-                          isDisabled={submitLoading}
-                          onSelectionChange={keys => {
-                            const key = Array.from(keys)[0];
-                            if (key === '1' || key === '2') setForm(previous => ({ ...previous, proxyProtocol: parseProxyProtocol(key) }));
-                          }}
-                          variant="bordered"
-                        >
-                          <SelectItem key="1">PROXY v1 · 文本格式</SelectItem>
-                          <SelectItem key="2">PROXY v2 · 记录入口</SelectItem>
-                          <SelectItem key="3">PROXY v2 · 来源兼容</SelectItem>
-                        </Select>
-                      )}
+                      {form.proxyProtocol !== 0 && <label className="block space-y-1 text-sm">
+                        <span>Proxy Protocol 版本</span>
+                        <select className="console-filter-select w-full" value={form.proxyProtocol} disabled={submitLoading}
+                          onChange={event => {
+                            const proxyProtocol = parseProxyProtocol(event.target.value);
+                            setForm(previous => ({ ...previous, proxyProtocol }));
+                          }}>
+                          <option value="1">PROXY v1 · 文本格式</option>
+                          <option value="2">PROXY v2 · 记录入口</option>
+                          <option value="3">PROXY v2 · 来源兼容</option>
+                        </select>
+                      </label>}
                     </div>
 
                     <Input

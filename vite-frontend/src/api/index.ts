@@ -61,6 +61,7 @@ export interface NodeOutboundRoute {
   forwardId: number;
   forwardName?: string;
   editable?: boolean;
+  paused?: boolean;
   service: string;
   protocol: 'tcp' | 'udp';
   position: number;

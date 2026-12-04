@@ -37,6 +37,11 @@ test('stale, suspended and unpublished quotas do not inflate confirmed available
 test('missing data and unsynchronized DNS remain unverified instead of showing zero capacity', () => {
   assert.equal(summarizePool(undefined, 'synced').availableBytes, null);
   assert.equal(summarizePool([server({})], 'syncing').availableBytes, null);
+  const pending = summarizePool([server({ published: null })], 'dns_error');
+  assert.equal(pending.published, null);
+  assert.equal(pending.serving, null);
+  assert.equal(pending.online, 1);
   assert.equal(summarizePool([server({ providerQuota: null })], 'synced').availableBytes, null);
   assert.equal(summarizePool([], 'synced').availableBytes, 0);
+  assert.equal(summarizePool([], 'synced').serving, 0);
 });

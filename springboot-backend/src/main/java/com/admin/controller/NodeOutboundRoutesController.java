@@ -1,6 +1,7 @@
 package com.admin.controller;
 
 import com.admin.common.annotation.RequireRole;
+import com.admin.common.constants.ForwardStatus;
 import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
 import com.admin.common.utils.WebSocketServer;
@@ -88,8 +89,12 @@ public class NodeOutboundRoutesController extends BaseController {
         for (Map<String, Object> route : routes) {
             Forward forward = forwards.get(route.get("forwardId"));
             if (forward != null) {
+                Integer status = forward.getStatus();
                 route.put("forwardName", forward.getName());
-                route.put("editable", !Objects.equals(forward.getStatus(), 2) && !Objects.equals(forward.getStatus(), 3));
+                boolean paused = Objects.equals(status, ForwardStatus.PAUSED);
+                route.put("paused", paused);
+                route.put("editable", !paused && !Objects.equals(status, ForwardStatus.SYNCING)
+                        && !Objects.equals(status, ForwardStatus.DELETING));
             }
         }
 

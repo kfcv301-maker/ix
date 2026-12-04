@@ -2,6 +2,7 @@ package com.admin.service.impl;
 
 import com.admin.common.constants.AccountAccess;
 import com.admin.common.dto.ForwardDto;
+import com.admin.common.constants.ForwardStatus;
 import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.dto.ForwardSyncSummary;
@@ -255,8 +256,14 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
         existForward = baseMapper.selectOne(new QueryWrapper<Forward>()
                 .eq("id", existForward.getId()).eq("user_id", owner.getId()).last("FOR UPDATE"));
-        if (existForward == null || Objects.equals(existForward.getStatus(), com.admin.common.constants.ForwardStatus.DELETING)) {
+        if (existForward == null || Objects.equals(existForward.getStatus(), ForwardStatus.DELETING)) {
             return R.err("转发正在删除或已删除");
+        }
+        if (Objects.equals(existForward.getStatus(), ForwardStatus.PAUSED)) {
+            return R.err("该转发已暂停，请先恢复后再编辑");
+        }
+        if (Objects.equals(existForward.getStatus(), ForwardStatus.SYNCING)) {
+            return R.err("转发正在与节点同步，请等待当前操作完成");
         }
 
         Long nextVpsHostId = resolveVpsHostId(forwardUpdateDto, existForward);

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Button } from '@heroui/button';
 import { Chip } from '@heroui/chip';
 import { Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/modal';
@@ -22,6 +22,7 @@ function formatBytes(value: number) {
 }
 
 function routeStatus(route: NodeOutboundRoute): { label: string; color: 'default' | 'success' | 'danger' | 'warning' } {
+  if (route.paused) return { label: '规则已暂停', color: 'default' };
   if (route.health) {
     const h = route.health;
     if (h.state === 'unhealthy') return { label: '已摘除', color: 'danger' };
@@ -77,59 +78,66 @@ function OutboundDestination({ route }: { route: NodeOutboundRoute }) {
   </li>;
 }
 
+type PageState = { key: string; loading: boolean; page?: NodeOutboundPage; readAt?: number; error?: string };
+
 export function NodeOutboundRoutesModal({ node, onClose }: { node: { id: number; name: string }; onClose: () => void }) {
+  const navigate = useNavigate();
   const [offsets, setOffsets] = useState([0]);
-  const [refresh, setRefresh] = useState(0);
-  const [page, setPage] = useState<NodeOutboundPage | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState<PageState>();
+  const refresh = useRef<(() => void) | null>(null);
   const offset = offsets[offsets.length - 1];
+  const key = `${node.id}:${offset}`;
+  const view: Omit<PageState, 'key'> = result?.key === key ? result : { loading: true };
+  const { page, loading, error, readAt } = view;
 
   useEffect(() => {
     let current = true;
+    let pending = false;
     let timer: number | undefined;
-    setLoading(true);
-    setError('');
     const load = async () => {
+      if (!current || pending) return;
+      pending = true;
+      window.clearTimeout(timer);
+      setResult(previous => ({ ...(previous?.key === key ? previous : undefined), key, loading: true }));
       try {
         const response = await getNodeOutboundRoutes(node.id, offset);
         if (!current) return;
         if (response.code !== 0 || !response.data) throw new Error(response.msg || '暂时无法获取出站路由');
-        setPage(response.data);
-        setError('');
+        setResult({ key, loading: false, page: response.data, readAt: Date.now() });
       } catch (failure) {
         if (current) {
-          setPage(null);
-          setError(failure instanceof Error ? failure.message : '暂时无法获取出站路由');
+          const message = failure instanceof Error ? failure.message : '暂时无法获取出站路由';
+          setResult(previous => ({ ...(previous?.key === key ? previous : undefined), key, loading: false, error: message }));
         }
       } finally {
-        if (current) {
-          setLoading(false);
-          timer = window.setTimeout(poll, 10000);
-        }
+        pending = false;
+        if (current) timer = window.setTimeout(poll, 10000);
       }
     };
     const poll = () => {
       if (document.hidden) timer = window.setTimeout(poll, 10000);
       else void load();
     };
+    refresh.current = () => void load();
     void load();
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [node.id, offset, refresh]);
+    return () => { current = false; refresh.current = null; window.clearTimeout(timer); };
+  }, [node.id, offset, key]);
 
   const next = page?.nextOffset;
-  const health = page?.routes.find(route => route.health)?.health;
+  const health = page?.routes.find(route => !route.paused && route.health)?.health;
   return <Modal isOpen onClose={onClose} placement="center" scrollBehavior="inside" size="2xl">
     <ModalContent>
       <ModalHeader>{node.name} · 出站路由</ModalHeader>
       <ModalBody>
         <p className="text-sm text-default-500">流量按本次服务运行累计，页面每 10 秒刷新。</p>
-        {!loading && health && <p className="text-xs text-default-500">
+        {health && <p className="text-xs text-default-500">
           TCP 每 {health.intervalSeconds} 秒探测。连续失败 {health.failureThreshold} 次摘除，连续成功 {health.recoveryThreshold} 次恢复。
         </p>}
-        {loading ? <div role="status" className="flex items-center gap-2 py-6 text-sm"><Spinner size="sm" />正在读取出站路由</div>
-          : error ? <p role="status" className="rounded-xl bg-default-100 p-4 text-sm">{error}</p>
-          : !page?.routes.length ? <p className="rounded-xl bg-default-100 p-4 text-sm">
+        {error && <p role="status" className="rounded-xl bg-default-100 p-4 text-sm">{error}
+          {readAt && <span className="mt-1 block text-xs text-default-600">以下是 {new Date(readAt).toLocaleTimeString('zh-CN', { hour12: false })} 的上次结果。</span>}
+        </p>}
+        {!page && loading ? <div role="status" className="flex items-center gap-2 py-6 text-sm"><Spinner size="sm" />正在读取出站路由</div>
+          : !page ? null : !page.routes.length ? <p className="rounded-xl bg-default-100 p-4 text-sm">
             {offset ? '这页已无出站记录，可以返回上一页。' : '该节点当前没有直接拨号到目标的转发。经隧道转发的目标请到出口节点查看。'}
           </p> : groupRoutes(page.routes).map(group => {
             const route = group[0];
@@ -140,7 +148,10 @@ export function NodeOutboundRoutesModal({ node, onClose }: { node: { id: number;
                   <h3 className="break-words font-semibold">{route.forwardName || `规则 #${route.forwardId}`}</h3>
                   <p className="text-xs text-default-500">{protocol} · {strategyLabels[route.strategy]}</p>
                 </div>
-                {route.editable && <Button as={Link} to={`/forward?editForwardId=${route.forwardId}`} size="sm" variant="light" color="primary" onPress={onClose}>编辑目标和策略</Button>}
+                {route.editable && <Button size="sm" variant="light" color="primary" onPress={() => {
+                  navigate(`/forward?editForwardId=${route.forwardId}`);
+                  onClose();
+                }}>编辑目标和策略</Button>}
               </div>
               <ul className="space-y-2">{group.map(item => <OutboundDestination key={item.position} route={item} />)}</ul>
             </section>;
@@ -156,7 +167,7 @@ export function NodeOutboundRoutesModal({ node, onClose }: { node: { id: number;
           </>}
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="light" isDisabled={loading} onPress={() => setRefresh(value => value + 1)}>刷新</Button>
+          <Button size="sm" variant="light" isDisabled={loading} onPress={() => refresh.current?.()}>刷新</Button>
           <Button size="sm" color="primary" onPress={onClose}>关闭</Button>
         </div>
       </ModalFooter>
