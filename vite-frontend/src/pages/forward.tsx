@@ -2286,17 +2286,27 @@ export default function ForwardPage() {
                     />
                     
                     {getAddressCount(form.remoteAddr) > 1 && <div className="space-y-2">
-                      <Select label="出站模式" selectedKeys={[form.strategy]} disallowEmptySelection variant="bordered"
-                        onSelectionChange={keys => {
-                          const strategy = Array.from(keys)[0];
-                          if (typeof strategy === 'string') setForm(previous => ({ ...previous, strategy }));
-                        }}>
-                        <SelectItem key="fifo">故障转移 · 按目标顺序优先使用</SelectItem>
-                        <SelectItem key="round">负载均衡 · 轮流分配新连接</SelectItem>
-                        <SelectItem key="rand">随机 · 从正常目标随机选取</SelectItem>
-                        <SelectItem key="hash">IP 哈希 · 按来源 IP 分配</SelectItem>
-                      </Select>
-                      <p className="text-xs text-default-500">新版节点每 10 秒探测一次 TCP。连续失败 3 次后，各模式均暂停向该目标发送新 TCP 连接，连续成功 2 次后恢复。</p>
+                      <fieldset aria-describedby="forward-outbound-health" className="min-w-0">
+                        <legend className="mb-2 text-sm font-medium">出站模式</legend>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[
+                            ['fifo', '故障转移', '按顺序选第一个正常目标'],
+                            ['round', '负载均衡', '依次分配新连接'],
+                            ['rand', '随机', '随机选择正常目标'],
+                            ['hash', 'IP 哈希', '按来源 IP 分配'],
+                          ].map(([strategy, title, description]) => <label key={strategy}
+                            className={`flex min-w-0 cursor-pointer items-start gap-2 rounded-xl border px-2.5 py-2.5 ${form.strategy === strategy ? 'border-primary bg-primary-50' : 'border-default-200'}`}>
+                            <input name="forward-outbound-mode" type="radio" value={strategy} checked={form.strategy === strategy}
+                              className="mt-0.5 size-4 shrink-0 accent-primary" disabled={submitLoading}
+                              onChange={() => setForm(previous => ({ ...previous, strategy }))}/>
+                            <span className="min-w-0">
+                              <strong className="block text-sm font-medium">{title}</strong>
+                              <span className="block text-xs text-default-600">{description}</span>
+                            </span>
+                          </label>)}
+                        </div>
+                      </fieldset>
+                      <p id="forward-outbound-health" className="text-xs text-default-500">新版节点每 10 秒探测一次 TCP。连续失败 3 次后，各模式均暂停向该目标发送新 TCP 连接，连续成功 2 次后恢复。</p>
                     </div>}
 
                     <details className="console-advanced-options">
