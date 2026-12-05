@@ -22,5 +22,7 @@ public class TrafficPoolMigration {
                 + "host_key_hash CHAR(64) NOT NULL, node_id BIGINT NOT NULL UNIQUE, "
                 + "PRIMARY KEY (pool_id,host_key_hash)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         jdbc.execute("CREATE TABLE IF NOT EXISTS traffic_pool_event (id BIGINT AUTO_INCREMENT PRIMARY KEY, pool_id CHAR(36) NOT NULL, happened_at BIGINT NOT NULL, kind VARCHAR(40) NOT NULL, detail VARCHAR(500) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        jdbc.execute("CREATE TABLE IF NOT EXISTS traffic_pool_dns_snapshot (pool_id CHAR(36) PRIMARY KEY, "
+                + "revision BIGINT NOT NULL, addresses TEXT NOT NULL, acknowledged_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     }
 }

@@ -1,0 +1,9 @@
+# Private DNS ingress pool snapshots
+
+Configure `TRAFFIC_POOL_PRIVATE_DNS_SCOPE` on the management backend as `pool-uuid;tunnel-id;private-alias;connection-profile-uuid;port,port`. An empty value disables the publisher. Use the existing verified private DNS connection profile. The publisher only sends IPv4 addresses configured on enabled members bound to that tunnel. Every published address must have a current Agent inventory for all selected active rules and must accept TCP on every selected port.
+
+Stage the adapter with `python3 attach.py CURRENT_SOURCE STAGING_DIRECTORY`. Review the generated diff, then deploy the staged modules with the current service's rollback procedure. On the existing report receiver, add `pool_scope` to its configuration as `pool-uuid;tunnel-id;private-alias`. The adapter uses the existing relay credentials, checks sender identity through the report service, and allows updates only for that exact binding.
+
+Set `NV_DNS_POOL_SCOPE` to the same three-field value on both private DNS servers. Assign each reader a writable systemd `StateDirectory`. The Hong Kong reader uses its local authenticated snapshot API. The mainland reader continues using the existing authenticated snapshot tunnel. Both retain the last verified revision locally and answer A records with a 30-second TTL. If a report or connection fails, the previous successful snapshot stays on disk. The public pool DDNS continues independently.
+
+Verify the same version and address set from both local reader states and both DoH responses before changing any subscriptions. Leave the existing connection address in service until this check succeeds. A paused required rule or an empty verified set prevents publication of a new snapshot. To roll back, disable the panel setting and restore the previous DNS source and service configuration from the deployment backup.

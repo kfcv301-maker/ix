@@ -9,7 +9,10 @@ import java.util.List;
 @RestController @RequestMapping("/api/v1/traffic-pool")
 public class TrafficPoolController {
     final TrafficPoolService pools;final NodeGroupService groups;final ManagedTrafficPoolService managed;
-    public TrafficPoolController(TrafficPoolService pools,NodeGroupService groups,ManagedTrafficPoolService managed){this.pools=pools;this.groups=groups;this.managed=managed;}
+    final TrafficPoolPrivateDns privateDns;
+    public TrafficPoolController(TrafficPoolService pools,NodeGroupService groups,ManagedTrafficPoolService managed,TrafficPoolPrivateDns privateDns){
+        this.pools=pools;this.groups=groups;this.managed=managed;this.privateDns=privateDns;
+    }
     Long user(){return Long.valueOf(JwtUtil.getUserIdFromToken());}
     public record Selection(String id){ }
     public record GroupSelection(String id,long revision){ }
@@ -22,7 +25,11 @@ public class TrafficPoolController {
     @PostMapping("/dns-adopt") public R adopt(@RequestBody Adoption a){return invoke(()->{pools.adopt(user(),a.id(),a.revision(),a.fingerprint(),a.acknowledgement());return null;});}
     @PostMapping("/events") public R events(@RequestBody Selection s){return invoke(()->pools.events(user(),s.id()));}
     @PostMapping("/configured") public R configured(){return invoke(()->managed.configured(user()));}
-    @PostMapping("/detail") public R detail(@RequestBody Selection s){return invoke(()->managed.detail(user(),s.id()));}
+    @PostMapping("/detail") public R detail(@RequestBody Selection s){return invoke(()->{
+        var details=managed.detail(user(),s.id());
+        var status=privateDns.status(details.pool().id());
+        return status==null?details:java.util.Map.of("pool",details.pool(),"servers",details.servers(),"privateDns",status);
+    });}
     @PostMapping("/configure") public R configure(@RequestBody ManagedTrafficPoolService.PoolSettings s){return invoke(()->managed.configure(user(),s));}
     @PostMapping("/enroll-batch") public R enrollBatch(@RequestBody ManagedTrafficPoolService.Batch s){return invoke(()->managed.enrollBatch(user(),s));}
     @PostMapping("/server/address") public R changeAddress(@RequestBody ManagedTrafficPoolService.AddressChange s){return invoke(()->{managed.changeAddress(user(),s);return null;});}

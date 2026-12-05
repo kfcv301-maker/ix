@@ -148,6 +148,23 @@ public class AirportConnectionService {
     boolean allowed(Connection c,long nodeId,String bindingId) {
         return c!=null && c.enabled && "connected".equals(c.status) && c.bindings.stream().anyMatch(b->b.relayNodeId()==nodeId && b.bindingId().equals(bindingId));
     }
+    String sendPool(String profileId, String poolId, long tunnelId, String alias, long revision, List<String> addresses) {
+        var connection=load(profileId,false);
+        if(connection==null || !connection.enabled || !"connected".equals(connection.status)) return "blocked_connection";
+        try {
+            String path="/api/v1/node-address-sync/connection/report";
+            String digest=AirportSyncState.digest(JSON.toJSONString(addresses));
+            var payload=JSONObject.of("kind","pool","connection_id",connection.connectionId,"relay_panel_id",panelId(),
+                    "pool_id",poolId,"tunnel_id",tunnelId,"alias",alias,"revision",revision,"sha256",digest,"addresses",addresses);
+            var reply=transport.exchange(connection.origin+path,path,crypto(connection).decryptString(connection.encryptedToken),payload);
+            if(!"ok".equals(reply.status())) return reply.status();
+            var receipt=verified(reply.body(),connection);
+            return "pool".equals(receipt.get("kind")) && poolId.equals(receipt.get("pool_id"))
+                    && tunnelId==integer(receipt.get("tunnel_id")) && alias.equals(receipt.get("alias"))
+                    && revision==integer(receipt.get("revision")) && digest.equals(receipt.get("sha256"))
+                    && Set.of("updated","duplicate").contains(string(receipt.get("status")))?"synced":"retry_receipt";
+        } catch (RuntimeException invalid) { return "retry_receipt"; }
+    }
     String send(Connection c,long nodeId,String bindingId,String ip,long at) {
         if (!allowed(c,nodeId,bindingId)) return "blocked_connection";
         try {

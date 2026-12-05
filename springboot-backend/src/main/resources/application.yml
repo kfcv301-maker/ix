@@ -81,6 +81,8 @@ agent:
 traffic-pool:
   enrollment:
     proxy-secret: ${TRAFFIC_POOL_ENROLLMENT_PROXY_SECRET:}
+  private-dns:
+    scope: ${TRAFFIC_POOL_PRIVATE_DNS_SCOPE:}
 
 airport-sync:
   source-mode: ${AIRPORT_SYNC_SOURCE_MODE:off}

@@ -133,8 +133,13 @@ export const savePoolEnrollment = (data: {
 }) => Network.post<PoolEnrollment>('/traffic-pool/enrollment/save', data);
 
 export const listConfiguredPools = () => Network.post<ConfiguredPool[]>('/traffic-pool/configured');
+export type ConfiguredPoolDetail = {
+  pool: ConfiguredPool;
+  servers: ConfiguredServer[];
+  privateDns?: { alias: string; state: string; revision: number; addresses: number; acknowledgedAt: number };
+};
 export const getConfiguredPool = (id: string) =>
-  Network.post<{ pool: ConfiguredPool; servers: ConfiguredServer[] }>('/traffic-pool/detail', { id });
+  Network.post<ConfiguredPoolDetail>('/traffic-pool/detail', { id });
 export const configurePool = (settings: PoolSettings) =>
   Network.post<ConfiguredPool>('/traffic-pool/configure', settings);
 export const enrollPoolServers = (id: string, servers: PoolServerInput[]) =>

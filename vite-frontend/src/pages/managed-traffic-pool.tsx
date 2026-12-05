@@ -6,7 +6,7 @@ import toast from 'react-hot-toast';
 import { getTunnelList } from '@/api';
 import {
   changePoolServerAddress, configurePool, enrollPoolServers, getConfiguredPool, listConfiguredPools,
-  getPoolEnrollment, savePoolEnrollment, type ConfiguredPool, type ConfiguredServer, type PoolEnrollment, type PoolSettings,
+  getPoolEnrollment, savePoolEnrollment, type ConfiguredPool, type ConfiguredPoolDetail, type ConfiguredServer, type PoolEnrollment, type PoolSettings,
 } from '@/api/traffic-pools';
 import { ConsoleIcon } from '@/components/console-ui';
 import { JwtUtil } from '@/utils/jwt';
@@ -50,8 +50,7 @@ function serverHealth(server: ConfiguredServer) {
   };
 }
 
-type PoolDetail = { pool: ConfiguredPool; servers: ConfiguredServer[] };
-type PoolRead = { data?: PoolDetail; error?: string };
+type PoolRead = { data?: ConfiguredPoolDetail; error?: string };
 
 function matchingDetail(pool: ConfiguredPool, read?: PoolRead) {
   const data = read?.data;
@@ -482,6 +481,12 @@ export default function ManagedTrafficPoolPage() {
             <div className="pool-tile-context"><span>隧道 {pool.tunnelId
               ? tunnels.find(tunnel => tunnel.id === pool.tunnelId)?.name ?? ('隧道 #' + pool.tunnelId)
               : '在首台服务器安装后创建'}</span></div>
+            {current?.privateDns && <p className="pool-muted" role="status">
+              私有 DNS {current.privateDns.alias} · {current.privateDns.state === 'synced'
+                ? `${current.privateDns.addresses} 个入口已上报`
+                : current.privateDns.state === 'waiting_rules' ? '等待所需转发规则启用'
+                : current.privateDns.state === 'waiting_ingress' ? '等待入口就绪' : '正在核对或重试上报'}
+            </p>}
       <section className="pool-expanded-body" aria-label={pool.name + '服务器列表'}>
         <div className="pool-card-head">
           <div><h2>服务器</h2>{current && <p className="pool-muted">{currentSummary.online} 台在线 / 共 {rows.length} 台
