@@ -1,0 +1,3 @@
+# Lunaris Relay 1.4.6
+
+Historical Agent installer release. For a complete panel deployment use the supported tagged package on the main branch.
