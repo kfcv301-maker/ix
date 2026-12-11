@@ -1,0 +1,67 @@
+name: Publish verified runtime
+on:
+  push:
+    branches: ["delivery/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ix-distribution
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'kfcv301-maker/ix' && startsWith(github.ref, 'refs/heads/delivery/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release before changing the stable entry
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[1-9][0-9]*(\.[0-9]+){1,3}$ && "$GITHUB_REF_NAME" == "delivery/$version" ]]
+          git fetch origin main
+          test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)"
+          git diff --exit-code origin/main HEAD -- .github
+          sha256sum -c SHA256SUMS
+          (cd artifacts && sha256sum -c ./*.sha256)
+          docker build -t ix-java-check ./springboot-backend
+          docker build -t ix-web-check ./vite-frontend
+          docker run --rm --add-host backend:127.0.0.1 ix-web-check nginx -t
+      - name: Publish versioned files, then advance the stable entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          target=$(git rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/release"
+          for f in backend_install.sh install.sh node_install.sh panel_install.sh upgrade_from_original.sh updater/env_migration.py artifacts/flux-panel-agent-linux-amd64 artifacts/flux-panel-agent-linux-arm64; do
+            cp "$f" "$RUNNER_TEMP/release/"
+            (cd "$RUNNER_TEMP/release" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+          done
+          cp docker-compose-v4.yml docker-compose-v6.yml gost.sql "$RUNNER_TEMP/release/"
+          if ! gh release view "$version" --json tagName >/dev/null 2>&1; then
+            gh release create "$version" --draft --target "$target" --title "Release $version" --notes "Runtime $version"
+          fi
+          test "$(gh release view "$version" --json targetCommitish -q .targetCommitish)" = "$target"
+          if [[ "$(gh release view "$version" --json isDraft -q .isDraft)" == true ]]; then
+            gh release upload "$version" "$RUNNER_TEMP"/release/* --clobber
+          fi
+          release_id=$(gh release view "$version" --json databaseId -q .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/assets.json"
+          python3 - <<'PY'
+          import hashlib, json, pathlib, os
+          p = pathlib.Path(os.environ['RUNNER_TEMP'])
+          expected = {f.name: 'sha256:'+hashlib.sha256(f.read_bytes()).hexdigest() for f in (p/'release').iterdir()}
+          records = json.loads((p/'assets.json').read_text())['assets']
+          if len(expected)!=19 or len(records)!=len(expected) or expected != {r['name']:r['digest'] for r in records}:
+              raise SystemExit('Release assets do not match the verified runtime')
+          PY
+          if [[ "$(gh release view "$version" --json isDraft -q .isDraft)" == true ]]; then
+            gh release edit "$version" --draft=false
+          fi
+          git push origin HEAD:refs/heads/main
